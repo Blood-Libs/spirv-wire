@@ -142,6 +142,27 @@ let _ = (report.instruction_count, text)
 | Text Disassembler (`disassemble_module`) | Core complete | `spirv-dis`-style disassembly with type-aware `OpConstant` formatting and `GLSL.std.450` symbolic op names |
 | Structured Representation (`sr`) / Optimizer Passes | Out of scope (v0.1) | Wire codec, validator, builder, and disassembler focus |
 
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `rspirv` 0.13.0+sdk-1.4.341.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`4096094621190076407`), ABBA interleaving, and `5×` liveness gates. Full harness and all 196 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 190-spirv-wire Benchmark Workload (Khronos SPIR-V 1.5 Binary Shader IR)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.060 ms/call | 1.281 ms/call | **Blood 21.44× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 1848 KiB | 2688 KiB | -31% |
+| **Native ELF binary** (stripped release) | 145.0 KiB | 657.2 KiB | -78% |
+| **Release build time** (cold) | 1.5s | 14.5s | 9.7× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.068 ms/call | 2.193 ms/call | **Blood 32.33× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 5.8 KiB / **2.7 KiB** | 265.2 KiB / 70.1 KiB | -96% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 3.8 KiB / **2.2 KiB** | 212.5 KiB / 68.9 KiB | -97% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=28 executed=28 passed=28 failed=0 skipped=0 refused=0` (1.05s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 21.44× faster natively** (`0.060 ms` vs `1.281 ms`) and **Blood is 32.33× faster in WASM32** (-97% `Oz` gz), with `0 unsafe`, `caps: []`, -78% native ELF, and -31% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
+
 ## License
 
 Licensed under the Apache License, Version 2.0 (`LICENSE`). See `NOTICE.md` for upstream attributions.
