@@ -1,0 +1,270 @@
+/// Khronos SPIR-V 1.0–1.6 binary module header parser and serializer with
+/// automatic Little-Endian and Big-Endian detection.
+namespace spirv_wire
+
+/// Canonical SPIR-V magic number (`0x07230203`).
+pub const SPIRV_MAGIC: u32 = 0x0723_0203u32
+
+/// Byte-swapped SPIR-V magic number (`0x03022307`), indicating Big-Endian encoding
+/// when read as a little-endian word.
+pub const SPIRV_MAGIC_SWAPPED: u32 = 0x0302_2307u32
+
+/// Fixed number of 32-bit words in a SPIR-V module header.
+pub const SPIRV_HEADER_WORDS: u64 = 5u64
+
+/// Fixed byte length of a SPIR-V module header (`5 * 4 = 20` bytes).
+pub const SPIRV_HEADER_BYTES: u64 = 20u64
+
+/// Official Khronos generator magic word for `rspirv` (`tool = 15`, `version = 0`).
+pub const GENERATOR_RSPIRV: u32 = 0x000F_0000u32
+
+/// Generator magic word for `spirv_wire` (`tool = 0` unregistered Khronos ID, `version = 1`).
+pub const GENERATOR_SPIRV_WIRE: u32 = 0x0000_0001u32
+
+/// Byte order detected from the SPIR-V module magic word.
+@derive(Copy, Eq, Show)
+pub enum Endianness {
+    Little
+    Big
+}
+
+/// Decoded 5-word (20-byte) Khronos SPIR-V module header.
+@derive(Copy, Eq, Show)
+pub struct SpirvHeader {
+    /// Byte order of the SPIR-V stream (`Little` or `Big`).
+    pub endianness: Endianness
+    /// Raw SPIR-V version word (`(major << 16) | (minor << 8)`).
+    pub version_word: u32
+    /// Major version number (always `1` for SPIR-V 1.0–1.6).
+    pub version_major: u8
+    /// Minor version number (`0..=6` for SPIR-V 1.0–1.6).
+    pub version_minor: u8
+    /// Generator magic word: upper 16 bits = tool ID, lower 16 bits = tool version.
+    pub generator_magic: u32
+    /// Exclusive upper bound on all SSA IDs in this module (`0 < id < bound`).
+    pub bound: u32
+    /// Reserved instruction schema word (must be `0`).
+    pub schema: u32
+}
+
+/// Pack `(major, minor)` into a canonical SPIR-V version word.
+@inline(always)
+pub fn version_word_from(major: u8, minor: u8) -> u32 {
+    (major.to_u32() << 16u32) | (minor.to_u32() << 8u32)
+}
+
+/// Read a single 32-bit SPIR-V word at `byte_offset` respecting `endianness`.
+@inline(always)
+pub fn load_word_bytes(bytes: [u8], byte_offset: u64, endian: Endianness) -> u32 {
+    match endian {
+        .Little => std.bytes.load_u32_le(bytes, byte_offset),
+        .Big => std.bytes.load_u32_be(bytes, byte_offset),
+    }
+}
+
+/// Normalize a `u32` word from a `[u32]` slice respecting detected `endianness`.
+@inline(always)
+pub fn normalize_word(w: u32, endian: Endianness) -> u32 {
+    match endian {
+        .Little => w,
+        .Big => swap_bytes_u32(w),
+    }
+}
+
+/// Construct a validated `SpirvHeader` for SPIR-V `1.0`..`1.6`.
+pub fn SpirvHeader.new(major: u8, minor: u8, generator_magic: u32, bound: u32) -> SpirvHeader fails { SpirvError } {
+    if major != 1u8 || minor > 6u8 {
+        let raw: u32 = version_word_from(major, minor)
+        fail .UnsupportedVersion { major: major, minor: minor, raw: raw }
+    }
+    SpirvHeader {
+        endianness: .Little,
+        version_word: version_word_from(major, minor),
+        version_major: major,
+        version_minor: minor,
+        generator_magic: generator_magic,
+        bound: bound,
+        schema: 0u32,
+    }
+}
+
+/// Construct a validated `SpirvHeader` with explicit `Endianness`.
+pub fn SpirvHeader.new_with_endian(
+    endianness: Endianness,
+    major: u8,
+    minor: u8,
+    generator_magic: u32,
+    bound: u32,
+) -> SpirvHeader fails { SpirvError } {
+    let hdr: SpirvHeader = SpirvHeader.new(major, minor, generator_magic, bound)?
+    SpirvHeader {
+        endianness: endianness,
+        version_word: hdr.version_word,
+        version_major: hdr.version_major,
+        version_minor: hdr.version_minor,
+        generator_magic: hdr.generator_magic,
+        bound: hdr.bound,
+        schema: 0u32,
+    }
+}
+
+priv fn validate_header_words(
+    endianness: Endianness,
+    version_word: u32,
+    generator_magic: u32,
+    bound: u32,
+    schema: u32,
+) -> SpirvHeader fails { SpirvError } {
+    let high_byte: u32 = (version_word >> 24u32) & 0xFFu32
+    let low_byte: u32 = version_word & 0xFFu32
+    let major: u8 = ((version_word >> 16u32) & 0xFFu32).to_u8()
+    let minor: u8 = ((version_word >> 8u32) & 0xFFu32).to_u8()
+    if high_byte != 0u32 || low_byte != 0u32 || major != 1u8 || minor > 6u8 {
+        fail .UnsupportedVersion { major: major, minor: minor, raw: version_word }
+    }
+    if schema != 0u32 {
+        fail .NonZeroSchema { schema: schema }
+    }
+    SpirvHeader {
+        endianness: endianness,
+        version_word: version_word,
+        version_major: major,
+        version_minor: minor,
+        generator_magic: generator_magic,
+        bound: bound,
+        schema: schema,
+    }
+}
+
+/// Zero-allocation SPIR-V binary header parser over a byte slice `[u8]`.
+///
+/// Automatically detects Little-Endian (`0x03 0x02 0x23 0x07`) and
+/// Big-Endian (`0x07 0x23 0x02 0x03`), verifies `bytes.len() >= 20`,
+/// `(bytes.len() % 4) == 0`, SPIR-V version `1.0`..`1.6`, and `schema == 0`.
+pub fn SpirvHeader.parse_bytes(bytes: [u8]) -> SpirvHeader fails { SpirvError } {
+    let n: u64 = bytes.len()
+    if n < SPIRV_HEADER_BYTES {
+        fail .Truncated { needed: SPIRV_HEADER_BYTES, available: n }
+    }
+    if (n & 3u64) != 0u64 {
+        fail .UnalignedLength { byte_len: n }
+    }
+    let raw_magic: u32 = std.bytes.load_u32_le(bytes, 0u64)
+    let endian: Endianness = if raw_magic == SPIRV_MAGIC {
+        .Little
+    } else if raw_magic == SPIRV_MAGIC_SWAPPED {
+        .Big
+    } else {
+        fail .InvalidMagic { found: raw_magic }
+    }
+    let version_word: u32 = load_word_bytes(bytes, 4u64, endian)
+    let generator_magic: u32 = load_word_bytes(bytes, 8u64, endian)
+    let bound: u32 = load_word_bytes(bytes, 12u64, endian)
+    let schema: u32 = load_word_bytes(bytes, 16u64, endian)
+    validate_header_words(endian, version_word, generator_magic, bound, schema)?
+}
+
+/// Zero-allocation SPIR-V header parser over a 32-bit word slice `[u32]`.
+///
+/// Detects native (`0x07230203`) and byte-swapped (`0x03022307`) magic words.
+pub fn SpirvHeader.parse_words(words: [u32]) -> SpirvHeader fails { SpirvError } {
+    let n: u64 = words.len()
+    if n < SPIRV_HEADER_WORDS {
+        fail .Truncated { needed: SPIRV_HEADER_WORDS * 4u64, available: n * 4u64 }
+    }
+    let raw_magic: u32 = words[0u64]
+    let endian: Endianness = if raw_magic == SPIRV_MAGIC {
+        .Little
+    } else if raw_magic == SPIRV_MAGIC_SWAPPED {
+        .Big
+    } else {
+        fail .InvalidMagic { found: raw_magic }
+    }
+    let version_word: u32 = normalize_word(words[1u64], endian)
+    let generator_magic: u32 = normalize_word(words[2u64], endian)
+    let bound: u32 = normalize_word(words[3u64], endian)
+    let schema: u32 = normalize_word(words[4u64], endian)
+    validate_header_words(endian, version_word, generator_magic, bound, schema)?
+}
+
+/// Upper 16-bit registered tool identifier from `generator_magic`.
+@inline(always)
+pub fn SpirvHeader.generator_tool_id(h: SpirvHeader) -> u16 {
+    ((h.generator_magic >> 16u32) & 0xFFFFu32).to_u16()
+}
+
+/// Lower 16-bit generator tool version from `generator_magic`.
+@inline(always)
+pub fn SpirvHeader.generator_tool_version(h: SpirvHeader) -> u16 {
+    (h.generator_magic & 0xFFFFu32).to_u16()
+}
+
+/// Human-readable name for known Khronos SPIR-V registered generator IDs.
+pub fn SpirvHeader.generator_name(h: SpirvHeader) -> str {
+    let tool: u16 = h.generator_tool_id()
+    match tool {
+        0u16 => "The Khronos Group",
+        1u16 => "LunarG",
+        2u16 => "Valve",
+        3u16 => "Codeplay",
+        4u16 => "NVIDIA",
+        5u16 => "ARM",
+        6u16 => "LLVM/SPIR-V Translator",
+        7u16 => "SPIR-V Tools Assembler",
+        8u16 => "Glslang",
+        9u16 => "Qualcomm",
+        10u16 => "AMD",
+        11u16 => "Intel",
+        12u16 => "Imagination",
+        13u16 => "Shaderc",
+        14u16 => "spiregg",
+        15u16 => "rspirv",
+        16u16 => "Mesa IR/SPIR-V Translator",
+        17u16 => "SPIR-V Tools Linker",
+        18u16 => "V-EZ",
+        21u16 => "Naga",
+        22u16 => "Tint",
+        28u16 => "Slang",
+        _ => "Unknown",
+    }
+}
+
+/// Append the 20-byte encoded header to `out` using `h.endianness`.
+pub fn SpirvHeader.encode_bytes(h: SpirvHeader, mut out: std.bytes.Bytes) {
+    match h.endianness {
+        .Little => {
+            out.push_u32_le(SPIRV_MAGIC)
+            out.push_u32_le(h.version_word)
+            out.push_u32_le(h.generator_magic)
+            out.push_u32_le(h.bound)
+            out.push_u32_le(h.schema)
+        }
+        .Big => {
+            out.push_u32_be(SPIRV_MAGIC)
+            out.push_u32_be(h.version_word)
+            out.push_u32_be(h.generator_magic)
+            out.push_u32_be(h.bound)
+            out.push_u32_be(h.schema)
+        }
+    }
+}
+
+/// Append the 5 header words to `out` in native logical word order (or byte-swapped if `Big`).
+pub fn SpirvHeader.encode_words(h: SpirvHeader, mut out: Vec<u32>) {
+    match h.endianness {
+        .Little => {
+            out.push(SPIRV_MAGIC)
+            out.push(h.version_word)
+            out.push(h.generator_magic)
+            out.push(h.bound)
+            out.push(h.schema)
+        }
+        .Big => {
+            out.push(swap_bytes_u32(SPIRV_MAGIC))
+            out.push(swap_bytes_u32(h.version_word))
+            out.push(swap_bytes_u32(h.generator_magic))
+            out.push(swap_bytes_u32(h.bound))
+            out.push(swap_bytes_u32(h.schema))
+        }
+    }
+}

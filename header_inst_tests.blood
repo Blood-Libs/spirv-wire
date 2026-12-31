@@ -1,0 +1,586 @@
+/// Unit tests for SPIR-V 1.0–1.6 header parsing (LE & BE, `[u8]` & `[u32]`),
+/// zero-allocation `InstIter`, `OperandCursor`, UTF-8 string padding (1–4B),
+/// enum decoders, and the 348-opcode core metadata table.
+namespace spirv_wire
+
+priv fn push_u32_with_endian(mut b: std.bytes.Bytes, w: u32, e: Endianness) {
+    match e {
+        .Little => b.push_u32_le(w),
+        .Big => b.push_u32_be(w),
+    }
+}
+
+priv fn make_raw_header(e: Endianness, ver: u32, gen: u32, bound: u32, schema: u32) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    push_u32_with_endian(mut out, SPIRV_MAGIC, e)
+    push_u32_with_endian(mut out, ver, e)
+    push_u32_with_endian(mut out, gen, e)
+    push_u32_with_endian(mut out, bound, e)
+    push_u32_with_endian(mut out, schema, e)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "header_parse_bytes_le_and_be_all_versions" {
+    let minor: u8 = 0u8
+    while minor <= 6u8 {
+        let ver: u32 = version_word_from(1u8, minor)
+        let le_bytes: Vec<u8> = make_raw_header(.Little, ver, GENERATOR_RSPIRV, 42u32, 0u32)
+        let h_le: SpirvHeader = SpirvHeader.parse_bytes(le_bytes.view_of())?
+        assert h_le.endianness == .Little
+        assert h_le.version_major == 1u8
+        assert h_le.version_minor == minor
+        assert h_le.version_word == ver
+        assert h_le.generator_magic == GENERATOR_RSPIRV
+        assert h_le.generator_tool_id() == 15u16
+        assert h_le.generator_tool_version() == 0u16
+        assert h_le.generator_name() == "rspirv"
+        assert h_le.bound == 42u32
+        assert h_le.schema == 0u32
+
+        let be_bytes: Vec<u8> = make_raw_header(.Big, ver, 0x0008_000Bu32, 99u32, 0u32)
+        let h_be: SpirvHeader = SpirvHeader.parse_bytes(be_bytes.view_of())?
+        assert h_be.endianness == .Big
+        assert h_be.version_major == 1u8
+        assert h_be.version_minor == minor
+        assert h_be.generator_tool_id() == 8u16
+        assert h_be.generator_tool_version() == 11u16
+        assert h_be.generator_name() == "Glslang"
+        assert h_be.bound == 99u32
+        assert h_be.schema == 0u32
+
+        // Round-trip encode_bytes preserves endianness byte-for-byte.
+        let rt: std.bytes.Bytes = std.bytes.Bytes.new()
+        h_be.encode_bytes(mut rt)
+        assert slice_eq(rt.view_of(), be_bytes.view_of())
+
+        minor += 1u8
+    }
+}
+
+test "header_parse_words_le_and_be" {
+    let le_words: [u32; 5] = [
+        SPIRV_MAGIC,
+        version_word_from(1u8, 6u8),
+        0x0015_0001u32, // Naga v1
+        128u32,
+        0u32,
+    ]
+    let h_le: SpirvHeader = SpirvHeader.parse_words(le_words)?
+    assert h_le.endianness == .Little
+    assert h_le.version_major == 1u8
+    assert h_le.version_minor == 6u8
+    assert h_le.generator_name() == "Naga"
+    assert h_le.bound == 128u32
+
+    let be_words: [u32; 5] = [
+        swap_bytes_u32(SPIRV_MAGIC),
+        swap_bytes_u32(version_word_from(1u8, 3u8)),
+        swap_bytes_u32(0x0016_0002u32), // Tint v2
+        256u32 << 24u32, // 0x00000100 swapped -> 0x00010000; test exact swap helper below
+        0u32,
+    ]
+    let _ = be_words
+    let be_words2: [u32; 5] = [
+        swap_bytes_u32(SPIRV_MAGIC),
+        swap_bytes_u32(version_word_from(1u8, 3u8)),
+        swap_bytes_u32(0x0016_0002u32),
+        swap_bytes_u32(256u32),
+        0u32,
+    ]
+    let h_be: SpirvHeader = SpirvHeader.parse_words(be_words2)?
+    assert h_be.endianness == .Big
+    assert h_be.version_minor == 3u8
+    assert h_be.generator_name() == "Tint"
+    assert h_be.bound == 256u32
+}
+
+test "header_rejects_malformed_inputs" {
+    // Empty and short buffers -> Truncated
+    let r_empty: Result<SpirvHeader, SpirvError> = try SpirvHeader.parse_bytes([])
+    assert r_empty is .Err(.Truncated { needed: 20u64, available: 0u64 })
+
+    let r_short: Result<SpirvHeader, SpirvError> = try SpirvHeader.parse_bytes([0x03u8, 0x02u8, 0x23u8, 0x07u8])
+    assert r_short is .Err(.Truncated { needed: 20u64, available: 4u64 })
+
+    // Non-multiple of 4 bytes -> UnalignedLength
+    let unaligned: Vec<u8> = make_raw_header(.Little, version_word_from(1u8, 5u8), 0u32, 1u32, 0u32)
+    unaligned.push(0u8)
+    let r_unaligned: Result<SpirvHeader, SpirvError> = try SpirvHeader.parse_bytes(unaligned.view_of())
+    assert r_unaligned is .Err(.UnalignedLength { byte_len: 21u64 })
+
+    // Invalid magic
+    let bad_magic: Vec<u8> = make_raw_header(.Little, version_word_from(1u8, 5u8), 0u32, 1u32, 0u32)
+    bad_magic[0u64] = 0xFFu8
+    let r_magic: Result<SpirvHeader, SpirvError> = try SpirvHeader.parse_bytes(bad_magic.view_of())
+    assert r_magic is .Err(.InvalidMagic { .. })
+
+    // Unsupported versions: 1.7, 2.0, non-zero low byte, non-zero high byte
+    let v17: Vec<u8> = make_raw_header(.Little, version_word_from(1u8, 7u8), 0u32, 1u32, 0u32)
+    assert (try SpirvHeader.parse_bytes(v17.view_of())) is .Err(.UnsupportedVersion { .. })
+
+    let v20: Vec<u8> = make_raw_header(.Little, version_word_from(2u8, 0u8), 0u32, 1u32, 0u32)
+    assert (try SpirvHeader.parse_bytes(v20.view_of())) is .Err(.UnsupportedVersion { .. })
+
+    let v_bad_lo: Vec<u8> = make_raw_header(.Little, version_word_from(1u8, 5u8) | 1u32, 0u32, 1u32, 0u32)
+    assert (try SpirvHeader.parse_bytes(v_bad_lo.view_of())) is .Err(.UnsupportedVersion { .. })
+
+    // Non-zero schema
+    let bad_schema: Vec<u8> = make_raw_header(.Little, version_word_from(1u8, 5u8), 0u32, 1u32, 1u32)
+    assert (try SpirvHeader.parse_bytes(bad_schema.view_of())) is .Err(.NonZeroSchema { schema: 1u32 })
+}
+
+test "inst_stream_zero_word_count_and_truncation_errors" {
+    // Word count == 0 at word offset 5
+    let b0: std.bytes.Bytes = std.bytes.Bytes.new()
+    let hdr: SpirvHeader = SpirvHeader.new(1u8, 5u8, 0u32, 4u32)?
+    hdr.encode_bytes(mut b0)
+    b0.push_u32_le(0x0000_0000u32) // wc = 0, op = Nop
+    let view0: SpirvModuleView = SpirvModuleView.parse(b0.view_of())?
+    let it0: InstIter = view0.instructions()
+    let r0: Result<Option<InstView>, SpirvError> = try it0.next()
+    assert r0 is .Err(.ZeroWordCount { word_offset: 5u64 })
+
+    // Instruction truncated (declares 5 words, only 2 available)
+    let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr.encode_bytes(mut b1)
+    b1.push_u32_le(pack_inst_word(5u16, OP_MEMORY_MODEL))
+    b1.push_u32_le(0u32)
+    let view1: SpirvModuleView = SpirvModuleView.parse(b1.view_of())?
+    let it1: InstIter = view1.instructions()
+    let r1: Result<Option<InstView>, SpirvError> = try it1.next()
+    assert r1 is .Err(.InstructionTruncated { word_offset: 5u64, word_count: 5u16, available_words: 2u64 })
+}
+
+test "string_decoding_padding_1_to_4_bytes_utf8_le_and_be" {
+    let cases: [str; 8] = [
+        "",
+        "a",
+        "ab",
+        "abc",
+        "abcd",
+        "abcde",
+        "GLSL.std.450",
+        "shader_café_λ",
+    ]
+    let expected_words: [u64; 8] = [1u64, 1u64, 1u64, 1u64, 2u64, 2u64, 4u64, 4u64]
+
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.memory_model(.Logical, .GLSL450)
+    let i: u64 = 0u64
+    while i < 8u64 {
+        b.extension(cases[i])?
+        i += 1u64
+    }
+
+    let le_bin: Vec<u8> = b.finish_bytes()?
+    let be_bin: Vec<u8> = b.finish_bytes_be()?
+
+    // Verify both LE and BE decode identical strings and exact word lengths.
+    let pass: u64 = 0u64
+    while pass < 2u64 {
+        let raw: [u8] = if pass == 0u64 { le_bin.view_of() } else { be_bin.view_of() }
+        let view: SpirvModuleView = SpirvModuleView.parse(raw)?
+        let it: InstIter = view.instructions()
+        let seen: u64 = 0u64
+        loop {
+            let .Some(inst) = it.next()? else { break }
+            if inst.opcode == OP_EXTENSION {
+                let cur: OperandCursor = inst.operands()
+                let sv: SpirvStringView = cur.next_string()?
+                assert sv.eq_str(cases[seen])
+                assert sv.len() == cases[seen].len()
+                assert sv.word_count() == expected_words[seen]
+                assert sv.to_str()? == cases[seen]
+                assert cur.is_empty()
+                if pass == 0u64 {
+                    assert sv.as_le_bytes() is .Some(_)
+                } else {
+                    assert sv.as_le_bytes() is .None
+                }
+                seen += 1u64
+            }
+        }
+        assert seen == 8u64
+        pass += 1u64
+    }
+}
+
+test "string_decoding_rejects_unterminated_bad_padding_and_invalid_utf8" {
+    let hdr_le: SpirvHeader = SpirvHeader.new(1u8, 5u8, 0u32, 4u32)?
+    let hdr_be: SpirvHeader = SpirvHeader.new_with_endian(.Big, 1u8, 5u8, 0u32, 4u32)?
+
+    // 1. Unterminated string (no NUL byte) in LE and BE
+    let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr_le.encode_bytes(mut b1)
+    b1.push_u32_le(pack_inst_word(2u16, OP_EXTENSION))
+    b1.push_u32_le(0x4142_4344u32) // "DCBA" no NUL
+    let v1: SpirvModuleView = SpirvModuleView.parse(b1.view_of())?
+    let it1: InstIter = v1.instructions()
+    let .Some(i1) = it1.next()? else { assert false }
+    let c1: OperandCursor = i1.operands()
+    assert (try c1.next_string()) is .Err(.UnterminatedString { .. })
+
+    let b1_be: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr_be.encode_bytes(mut b1_be)
+    b1_be.push_u32_be(pack_inst_word(2u16, OP_EXTENSION))
+    b1_be.push_u32_be(0x4142_4344u32)
+    let v1_be: SpirvModuleView = SpirvModuleView.parse(b1_be.view_of())?
+    let it1_be: InstIter = v1_be.instructions()
+    let .Some(i1_be) = it1_be.next()? else { assert false }
+    let c1_be: OperandCursor = i1_be.operands()
+    assert (try c1_be.next_string()) is .Err(.UnterminatedString { .. })
+
+    // 2. Non-zero padding byte after NUL in LE and BE ("a\0X\0")
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr_le.encode_bytes(mut b2)
+    b2.push_u32_le(pack_inst_word(2u16, OP_EXTENSION))
+    b2.push_u32_le(0x0058_0061u32)
+    let v2: SpirvModuleView = SpirvModuleView.parse(b2.view_of())?
+    let it2: InstIter = v2.instructions()
+    let .Some(i2) = it2.next()? else { assert false }
+    let c2: OperandCursor = i2.operands()
+    assert (try c2.next_string()) is .Err(.InvalidStringPadding { .. })
+
+    let b2_be: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr_be.encode_bytes(mut b2_be)
+    b2_be.push_u32_be(pack_inst_word(2u16, OP_EXTENSION))
+    b2_be.push_u32_be(0x0058_0061u32)
+    let v2_be: SpirvModuleView = SpirvModuleView.parse(b2_be.view_of())?
+    let it2_be: InstIter = v2_be.instructions()
+    let .Some(i2_be) = it2_be.next()? else { assert false }
+    let c2_be: OperandCursor = i2_be.operands()
+    assert (try c2_be.next_string()) is .Err(.InvalidStringPadding { .. })
+
+    // 3. Invalid UTF-8 (0xFF, 0xFE, 0x00, 0x00) in LE and BE
+    let b3: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr_le.encode_bytes(mut b3)
+    b3.push_u32_le(pack_inst_word(2u16, OP_EXTENSION))
+    b3.push_u32_le(0x0000_FEFFu32)
+    let v3: SpirvModuleView = SpirvModuleView.parse(b3.view_of())?
+    let it3: InstIter = v3.instructions()
+    let .Some(i3) = it3.next()? else { assert false }
+    let c3: OperandCursor = i3.operands()
+    assert (try c3.next_string()) is .Err(.InvalidUtf8 { .. })
+
+    let b3_be: std.bytes.Bytes = std.bytes.Bytes.new()
+    hdr_be.encode_bytes(mut b3_be)
+    b3_be.push_u32_be(pack_inst_word(2u16, OP_EXTENSION))
+    b3_be.push_u32_be(0x0000_FEFFu32)
+    let v3_be: SpirvModuleView = SpirvModuleView.parse(b3_be.view_of())?
+    let it3_be: InstIter = v3_be.instructions()
+    let .Some(i3_be) = it3_be.next()? else { assert false }
+    let c3_be: OperandCursor = i3_be.operands()
+    assert (try c3_be.next_string()) is .Err(.InvalidUtf8 { .. })
+}
+
+test "operand_cursor_numeric_literals_32_and_64_bit_le_and_be" {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.capability(.Float64)
+    b.capability(.Int64)
+    b.memory_model(.Logical, .GLSL450)
+    let i32_t: u32 = b.type_int(32u32, 1u32)
+    let u64_t: u32 = b.type_int(64u32, 0u32)
+    let f32_t: u32 = b.type_float(32u32)
+    let f64_t: u32 = b.type_float(64u32)
+    let c_i32: u32 = b.constant_i32(i32_t, -42i32)
+    let c_u64: u32 = b.constant_u64(u64_t, 0x1122_3344_5566_7788u64)
+    let c_f32: u32 = b.constant_f32(f32_t, 3.5f32)
+    let c_f64: u32 = b.constant_f64(f64_t, -12.25f64)
+
+    let le_bin: Vec<u8> = b.finish_bytes()?
+    let be_bin: Vec<u8> = b.finish_bytes_be()?
+
+    let pass: u64 = 0u64
+    while pass < 2u64 {
+        let view: SpirvModuleView = SpirvModuleView.parse(
+            if pass == 0u64 { le_bin.view_of() } else { be_bin.view_of() },
+        )?
+        let it: InstIter = view.instructions()
+        let checked: u32 = 0u32
+        loop {
+            let .Some(inst) = it.next()? else { break }
+            if inst.opcode == OP_CONSTANT {
+                let .Some(rid) = inst.result_id() else { assert false }
+                let cur: OperandCursor = inst.operands()
+                if rid == c_i32 {
+                    assert cur.next_i32()? == -42i32
+                    checked += 1u32
+                } else if rid == c_u64 {
+                    assert cur.next_u64()? == 0x1122_3344_5566_7788u64
+                    checked += 1u32
+                } else if rid == c_f32 {
+                    assert cur.next_f32()?.to_bits() == 3.5f32.to_bits()
+                    checked += 1u32
+                } else if rid == c_f64 {
+                    assert cur.next_f64()?.to_bits() == (-12.25f64).to_bits()
+                    checked += 1u32
+                }
+            }
+        }
+        assert checked == 4u32
+        pass += 1u64
+    }
+}
+
+test "enum_roundtrips_and_unknown_discriminant_rejection" {
+    assert ExecutionModel.decode(0u32)? == .Vertex
+    assert ExecutionModel.decode(4u32)? == .Fragment
+    assert ExecutionModel.decode(5u32)? == .GLCompute
+    assert ExecutionModel.Vertex.name() == "Vertex"
+    assert (try ExecutionModel.decode(9999u32)) is .Err(.UnknownEnumValue { kind: 2u8, raw: 9999u32 })
+
+    assert AddressingModel.decode(0u32)? == .Logical
+    assert AddressingModel.decode(5348u32)? == .PhysicalStorageBuffer64
+    assert MemoryModel.decode(1u32)? == .GLSL450
+    assert MemoryModel.decode(3u32)? == .Vulkan
+    assert StorageClass.decode(12u32)? == .StorageBuffer
+    assert StorageClass.decode(4u32)? == .Workgroup
+    assert Decoration.decode(11u32)? == .BuiltIn
+    assert Decoration.decode(30u32)? == .Location
+    assert Decoration.decode(33u32)? == .Binding
+    assert Decoration.decode(34u32)? == .DescriptorSet
+    assert Decoration.decode(35u32)? == .Offset
+    assert Capability.decode(1u32)? == .Shader
+    assert Capability.decode(5345u32)? == .VulkanMemoryModel
+    assert BuiltIn.decode(0u32)? == .Position
+    assert BuiltIn.decode(28u32)? == .GlobalInvocationId
+    assert Dim.decode(1u32)? == .Dim2D
+    assert ImageFormat.decode(1u32)? == .Rgba32f
+    assert ImageFormat.decode(41u32)? == .R64i
+    assert (try ImageFormat.decode(99u32)) is .Err(.UnknownEnumValue { kind: 8u8, raw: 99u32 })
+    assert SourceLanguage.decode(2u32)? == .GLSL
+    assert SourceLanguage.decode(10u32)? == .WGSL
+    assert ExecutionMode.decode(7u32)? == .OriginUpperLeft
+    assert ExecutionMode.decode(17u32)? == .LocalSize
+}
+
+test "opcode_metadata_table_accuracy" {
+    // Verify representative core opcodes across all categories.
+    let nop: OpcodeInfo = lookup_opcode_info(OP_NOP)
+    assert nop.known && !nop.has_result_type && !nop.has_result_id && !nop.is_terminator
+    assert opcode_name(OP_NOP) == "OpNop"
+
+    let ty_f: OpcodeInfo = lookup_opcode_info(OP_TYPE_FLOAT)
+    assert ty_f.known && !ty_f.has_result_type && ty_f.has_result_id && is_type_opcode(OP_TYPE_FLOAT)
+    assert opcode_name(OP_TYPE_FLOAT) == "OpTypeFloat"
+
+    let cnst: OpcodeInfo = lookup_opcode_info(OP_CONSTANT)
+    assert cnst.known && cnst.has_result_type && cnst.has_result_id && is_constant_opcode(OP_CONSTANT)
+
+    let fadd: OpcodeInfo = lookup_opcode_info(OP_F_ADD)
+    assert fadd.known && fadd.has_result_type && fadd.has_result_id && !fadd.is_terminator
+    assert opcode_name(OP_F_ADD) == "OpFAdd"
+
+    let st: OpcodeInfo = lookup_opcode_info(OP_STORE)
+    assert st.known && !st.has_result_type && !st.has_result_id
+
+    let lbl: OpcodeInfo = lookup_opcode_info(OP_LABEL)
+    assert lbl.known && !lbl.has_result_type && lbl.has_result_id
+
+    let ret: OpcodeInfo = lookup_opcode_info(OP_RETURN)
+    assert ret.known && !ret.has_result_type && !ret.has_result_id && ret.is_terminator
+
+    let term: OpcodeInfo = lookup_opcode_info(OP_TERMINATE_INVOCATION)
+    assert term.known && term.is_terminator && opcode_name(OP_TERMINATE_INVOCATION) == "OpTerminateInvocation"
+
+    let dec_s: OpcodeInfo = lookup_opcode_info(OP_DECORATE_STRING)
+    assert dec_s.known && is_annotation_opcode(OP_DECORATE_STRING)
+
+    let unk: OpcodeInfo = lookup_opcode_info(65000u16)
+    assert !unk.known && opcode_name(65000u16) == "OpUnknown"
+
+    assert glsl_std_450_name(GLSL_STD_450_NORMALIZE) == "Normalize"
+    assert glsl_std_450_name(GLSL_STD_450_FMIX) == "FMix"
+    assert glsl_std_450_name(GLSL_STD_450_FCLAMP) == "FClamp"
+    assert glsl_std_450_name(999u32) == "UnknownExtInst"
+}
+
+test "words_view_matches_bytes_view_exactly" {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.memory_model(.Logical, .GLSL450)
+    let void_t: u32 = b.type_void()
+    let fn_t: u32 = b.type_function(void_t, [])?
+    let f: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let _ = b.begin_block()?
+    b.ret()?
+    b.end_function()?
+    b.entry_point(.Vertex, f, "vs_main", [])?
+
+    let bytes: Vec<u8> = b.finish_bytes()?
+    let words: Vec<u32> = b.finish_words()?
+
+    let mv: SpirvModuleView = SpirvModuleView.parse(bytes.view_of())?
+    let wv: SpirvWordsView = SpirvWordsView.parse(words.view_of())?
+    assert mv.header == wv.header
+    assert mv.total_words() == wv.total_words()
+
+    let bi: InstIter = mv.instructions()
+    let wi: WordInstIter = wv.instructions()
+    let count: u64 = 0u64
+    loop {
+        let mb: Option<InstView> = bi.next()?
+        let mw: Option<WordInstView> = wi.next()?
+        if mb is .Some(ib) {
+            let .Some(iw) = mw else { assert false }
+            assert ib.opcode == iw.opcode
+            assert ib.word_count == iw.word_count
+            assert ib.result_type() == iw.result_type()
+            assert ib.result_id() == iw.result_id()
+            assert ib.operand_word_count() == iw.operand_word_count()
+            let j: u64 = 0u64
+            while j < ib.operand_word_count() {
+                assert ib.operand_word(j)? == iw.operand_word(j)?
+                j += 1u64
+            }
+            count += 1u64
+        } else {
+            assert mw is .None
+            break
+        }
+    }
+    assert count == 9u64
+}
+
+test "rspirv_exact_wire_vectors_memory_model_decorate_and_source" {
+    // Exact byte vector from rspirv/binary/parser.rs doctest:
+    // SPIR-V 1.0, generator=0, bound=0, schema=0, OpMemoryModel Logical GLSL450
+    let bin_mm: [u8; 32] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x0Eu8, 0x00u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let v_mm: SpirvModuleView = SpirvModuleView.parse(bin_mm)?
+    assert v_mm.header.version_major == 1u8 && v_mm.header.version_minor == 0u8
+    let it_mm: InstIter = v_mm.instructions()
+    let .Some(i_mm) = it_mm.next()? else { assert false }
+    assert i_mm.opcode == OP_MEMORY_MODEL
+    assert i_mm.result_type() is .None && i_mm.result_id() is .None
+    let c_mm: OperandCursor = i_mm.operands()
+    assert c_mm.next_addressing_model()? == .Logical
+    assert c_mm.next_memory_model()? == .GLSL450
+    assert c_mm.is_empty()
+    assert it_mm.next()? is .None
+
+    // Exact byte vector from rspirv/binary/parser.rs: OpDecorate %5 BuiltIn InstanceId
+    let bin_dec: [u8; 36] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x47u8, 0x00u8, 0x04u8, 0x00u8, 0x05u8, 0x00u8, 0x00u8, 0x00u8,
+        0x0Bu8, 0x00u8, 0x00u8, 0x00u8, 0x06u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let v_dec: SpirvModuleView = SpirvModuleView.parse(bin_dec)?
+    let it_dec: InstIter = v_dec.instructions()
+    let .Some(i_dec) = it_dec.next()? else { assert false }
+    assert i_dec.opcode == OP_DECORATE
+    let c_dec: OperandCursor = i_dec.operands()
+    assert c_dec.next_id()? == 5u32
+    assert c_dec.next_decoration()? == .BuiltIn
+    assert c_dec.next_built_in()? == .InstanceId
+    assert c_dec.is_empty()
+
+    // Exact byte vector from rspirv/binary/parser.rs: OpSource GLSL 450 %6 "wow"
+    let bin_src: [u8; 40] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x03u8, 0x00u8, 0x05u8, 0x00u8,
+        0x02u8, 0x00u8, 0x00u8, 0x00u8,
+        0xC2u8, 0x01u8, 0x00u8, 0x00u8,
+        0x06u8, 0x00u8, 0x00u8, 0x00u8,
+        0x77u8, 0x6Fu8, 0x77u8, 0x00u8,
+    ]
+    let v_src: SpirvModuleView = SpirvModuleView.parse(bin_src)?
+    let it_src: InstIter = v_src.instructions()
+    let .Some(i_src) = it_src.next()? else { assert false }
+    let c_src: OperandCursor = i_src.operands()
+    assert c_src.next_source_language()? == .GLSL
+    assert c_src.next_u32()? == 450u32
+    assert c_src.next_id()? == 6u32
+    let sv: SpirvStringView = c_src.next_string()?
+    assert sv.eq_str("wow")
+    assert c_src.is_empty()
+}
+
+test "utf8_multibyte_4byte_and_strict_invalid_sequences_le_and_be" {
+    // Valid 1B + 2B + 3B + 4B UTF-8 string ("Aé€🚀") round-trip in LE & BE
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.extension("Aé€🚀")?
+    b.memory_model(.Logical, .GLSL450)
+    let le: Vec<u8> = b.finish_bytes()?
+    let be: Vec<u8> = b.finish_bytes_be()?
+
+    let v_le: SpirvModuleView = SpirvModuleView.parse(le.view_of())?
+    let v_be: SpirvModuleView = SpirvModuleView.parse(be.view_of())?
+    let it_le: InstIter = v_le.instructions()
+    let it_be: InstIter = v_be.instructions()
+    let _ = it_le.next()?
+    let _ = it_be.next()?
+    let .Some(i_le) = it_le.next()? else { assert false }
+    let .Some(i_be) = it_be.next()? else { assert false }
+    let cur_le: OperandCursor = i_le.operands()
+    let cur_be: OperandCursor = i_be.operands()
+    let s_le: SpirvStringView = cur_le.next_string()?
+    let s_be: SpirvStringView = cur_be.next_string()?
+    assert s_le.eq_str("Aé€🚀")
+    assert s_be.eq_str("Aé€🚀")
+    assert s_le.to_str()? == "Aé€🚀"
+    assert s_be.to_str()? == "Aé€🚀"
+
+    // Invalid UTF-8 sequences in BE: overlong 0xC0 0xAF, UTF-16 surrogate 0xED 0xA0 0x80, >U+10FFFF 0xF4 0x90 0x80 0x80
+    let hdr_be: SpirvHeader = SpirvHeader.new_with_endian(.Big, 1u8, 5u8, 0u32, 4u32)?
+    let bad_words: [u32; 3] = [
+        0x0000_AFC0u32, // bytes [0xC0, 0xAF, 0x00, 0x00]
+        0x0080_A0EDu32, // bytes [0xED, 0xA0, 0x80, 0x00]
+        0x8080_90F4u32, // bytes [0xF4, 0x90, 0x80, 0x80] + second word 0x00000000
+    ]
+    let k: u64 = 0u64
+    while k < 3u64 {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        hdr_be.encode_bytes(mut buf)
+        if k == 2u64 {
+            buf.push_u32_be(pack_inst_word(3u16, OP_EXTENSION))
+            buf.push_u32_be(bad_words[k])
+            buf.push_u32_be(0u32)
+        } else {
+            buf.push_u32_be(pack_inst_word(2u16, OP_EXTENSION))
+            buf.push_u32_be(bad_words[k])
+        }
+        let v: SpirvModuleView = SpirvModuleView.parse(buf.view_of())?
+        let it: InstIter = v.instructions()
+        let .Some(inst) = it.next()? else { assert false }
+        let cur: OperandCursor = inst.operands()
+        assert (try cur.next_string()) is .Err(.InvalidUtf8 { .. })
+        k += 1u64
+    }
+}
+
+test "operand_cursor_and_view_bounds_errors" {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.memory_model(.Logical, .GLSL450)
+    let raw: Vec<u8> = b.finish_bytes()?
+    let v: SpirvModuleView = SpirvModuleView.parse(raw.view_of())?
+
+    assert v.word_at(0u64)? == SPIRV_MAGIC
+    assert (try v.word_at(99u64)) is .Err(.Truncated { .. })
+
+    let it: InstIter = v.instructions()
+    let .Some(inst) = it.next()? else { assert false }
+    assert inst.word_at(0u64)? == pack_inst_word(3u16, OP_MEMORY_MODEL)
+    assert (try inst.word_at(3u64)) is .Err(.OperandOutOfBounds { .. })
+    assert (try inst.operand_word(2u64)) is .Err(.OperandOutOfBounds { .. })
+
+    let cur: OperandCursor = inst.operands()
+    let _ = cur.next_word()?
+    // Only 1 word left: next_u64 needs 2 words -> OperandOutOfBounds
+    assert (try cur.next_u64()) is .Err(.OperandOutOfBounds { .. })
+    let _ = cur.next_word()?
+    assert cur.is_empty()
+    assert (try cur.next_word()) is .Err(.OperandOutOfBounds { .. })
+}

@@ -1,0 +1,528 @@
+/// Khronos SPIR-V 1.0–1.6 structural validator and §2.4 logical section order checker.
+///
+/// Provides both:
+/// - `validate_module` / `validate_view`: full §2.4 validation including SSA result ID
+///   uniqueness (compact O(1) bitset up to 1M bound, falling back to `std.Set<u32>` for
+///   hostile huge bounds to prevent memory DoS).
+/// - `validate_structure_zero_alloc`: `@budget(max_heap_allocs: 0)` structural, section-order,
+///   ID-bound, string, and CFG validator with zero heap allocations.
+namespace spirv_wire
+
+/// Canonical SPIR-V §2.4 logical section indices (monotonically non-decreasing).
+pub const LAYOUT_START: u8 = 0u8
+pub const LAYOUT_CAPABILITY: u8 = 1u8
+pub const LAYOUT_EXTENSION: u8 = 2u8
+pub const LAYOUT_EXT_INST_IMPORT: u8 = 3u8
+pub const LAYOUT_MEMORY_MODEL: u8 = 4u8
+pub const LAYOUT_ENTRY_POINT: u8 = 5u8
+pub const LAYOUT_EXECUTION_MODE: u8 = 6u8
+pub const LAYOUT_DEBUG_SOURCE: u8 = 7u8
+pub const LAYOUT_DEBUG_NAME: u8 = 8u8
+pub const LAYOUT_DEBUG_PROCESSED: u8 = 9u8
+pub const LAYOUT_ANNOTATION: u8 = 10u8
+pub const LAYOUT_TYPES_CONSTANTS_GLOBALS: u8 = 11u8
+pub const LAYOUT_FUNCTION_DECL: u8 = 12u8
+pub const LAYOUT_FUNCTION_DEF: u8 = 13u8
+
+/// Maximum `bound` for which the validator allocates a flat O(1) bitset (`128 KiB`).
+/// Above this threshold, `std.Set<u32>` is used to prevent DoS from forged headers.
+priv const BITSET_MAX_BOUND: u32 = 1_048_576u32
+
+/// Options controlling structural SPIR-V validation strictness.
+@derive(Copy, Eq, Show)
+pub struct ValidationOptions {
+    /// Require exactly one `OpMemoryModel` instruction (SPIR-V §2.4 default: `true`).
+    pub require_memory_model: bool
+    /// Reject opcodes not in the built-in SPIR-V 1.0–1.6 core table (default: `true`).
+    pub reject_unknown_opcodes: bool
+    /// Check SSA uniqueness of every `result_id` across the module (default: `true`).
+    pub check_unique_ids: bool
+    /// Validate embedded UTF-8 literal strings on string-bearing instructions (default: `true`).
+    pub validate_strings: bool
+}
+
+/// Strict SPIR-V §2.4 validation options.
+pub fn ValidationOptions.strict() -> ValidationOptions {
+    ValidationOptions {
+        require_memory_model: true,
+        reject_unknown_opcodes: true,
+        check_unique_ids: true,
+        validate_strings: true,
+    }
+}
+
+/// Structural summary returned by `validate_module`, `validate_view`, and
+/// `validate_structure_zero_alloc`.
+@derive(Copy, Eq, Show)
+pub struct ValidationReport {
+    pub instruction_count: u64
+    pub capability_count: u32
+    pub extension_count: u32
+    pub ext_inst_import_count: u32
+    pub entry_point_count: u32
+    pub execution_mode_count: u32
+    pub annotation_count: u32
+    pub type_count: u32
+    pub constant_count: u32
+    pub global_var_count: u32
+    pub function_decl_count: u32
+    pub function_def_count: u32
+    pub block_count: u32
+    pub defined_id_count: u32
+    pub max_id_seen: u32
+}
+
+priv fn empty_report() -> ValidationReport {
+    ValidationReport {
+        instruction_count: 0u64,
+        capability_count: 0u32,
+        extension_count: 0u32,
+        ext_inst_import_count: 0u32,
+        entry_point_count: 0u32,
+        execution_mode_count: 0u32,
+        annotation_count: 0u32,
+        type_count: 0u32,
+        constant_count: 0u32,
+        global_var_count: 0u32,
+        function_decl_count: 0u32,
+        function_def_count: 0u32,
+        block_count: 0u32,
+        defined_id_count: 0u32,
+        max_id_seen: 0u32,
+    }
+}
+
+/// Mutable CFG & §2.4 section-order state machine (stack-only, `@derive(Copy)`).
+@derive(Copy)
+priv struct SectionState {
+    pub section: u8
+    pub seen_memory_model: bool
+    pub in_function: bool
+    pub in_block: bool
+    pub seen_block_in_fn: bool
+}
+
+priv fn SectionState.new() -> SectionState {
+    SectionState {
+        section: LAYOUT_START,
+        seen_memory_model: false,
+        in_function: false,
+        in_block: false,
+        seen_block_in_fn: false,
+    }
+}
+
+/// Validate key operands and UTF-8 strings on structural instructions (zero-allocation).
+priv fn validate_inst_operands(inst: InstView, bound: u32, validate_strings: bool) fails { SpirvError } {
+    let op: u16 = inst.opcode
+    if op == OP_MEMORY_MODEL {
+        let cur: OperandCursor = inst.operands()
+        if cur.remaining_words() != 2u64 {
+            fail .OperandOutOfBounds { index: 2u64, count: cur.remaining_words() }
+        }
+        let _ = cur.next_addressing_model()?
+        let _ = cur.next_memory_model()?
+    } else if op == OP_CAPABILITY {
+        let cur: OperandCursor = inst.operands()
+        if cur.remaining_words() != 1u64 {
+            fail .OperandOutOfBounds { index: 1u64, count: cur.remaining_words() }
+        }
+        let _ = cur.next_word()?
+    } else if op == OP_FUNCTION {
+        let cur: OperandCursor = inst.operands()
+        if cur.remaining_words() != 2u64 {
+            fail .OperandOutOfBounds { index: 2u64, count: cur.remaining_words() }
+        }
+        let _ = cur.next_word()?
+        let fn_ty: u32 = cur.next_id()?
+        if fn_ty == 0u32 || fn_ty >= bound {
+            fail .InvalidResultType { type_id: fn_ty, bound: bound, word_offset: inst.word_offset }
+        }
+    } else if op == OP_ENTRY_POINT {
+        let cur: OperandCursor = inst.operands()
+        let _ = cur.next_execution_model()?
+        let target: u32 = cur.next_id()?
+        if target == 0u32 || target >= bound {
+            fail .InvalidResultId { id: target, bound: bound, word_offset: inst.word_offset }
+        }
+        if validate_strings {
+            let _ = cur.next_string()?
+            while !cur.is_empty() {
+                let iface: u32 = cur.next_id()?
+                if iface == 0u32 || iface >= bound {
+                    fail .InvalidResultId { id: iface, bound: bound, word_offset: inst.word_offset }
+                }
+            }
+        }
+    } else if validate_strings {
+        if op == OP_EXTENSION
+            || op == OP_EXT_INST_IMPORT
+            || op == OP_STRING
+            || op == OP_SOURCE_EXTENSION
+            || op == OP_SOURCE_CONTINUED
+            || op == OP_MODULE_PROCESSED
+        {
+            let cur: OperandCursor = inst.operands()
+            let _ = cur.next_string()?
+        } else if op == OP_NAME {
+            let cur: OperandCursor = inst.operands()
+            let _ = cur.next_id()?
+            let _ = cur.next_string()?
+        } else if op == OP_MEMBER_NAME {
+            let cur: OperandCursor = inst.operands()
+            let _ = cur.next_id()?
+            let _ = cur.next_u32()?
+            let _ = cur.next_string()?
+        } else if op == OP_SOURCE {
+            let cur: OperandCursor = inst.operands()
+            let _ = cur.next_source_language()?
+            let _ = cur.next_u32()?
+            if !cur.is_empty() {
+                let _ = cur.next_id()?
+                if !cur.is_empty() {
+                    let _ = cur.next_string()?
+                }
+            }
+        }
+    }
+}
+
+/// Step the §2.4 section-order and CFG state machine for a single instruction (zero-alloc).
+/// Returns the defined `result_id` (`0` if the instruction defines no result ID).
+priv fn step_validation(
+    mut st: SectionState,
+    mut rep: ValidationReport,
+    inst: InstView,
+    bound: u32,
+    opts: ValidationOptions,
+) -> u32 fails { SpirvError } {
+    let info: OpcodeInfo = inst.info()
+    if !info.known && opts.reject_unknown_opcodes {
+        fail .UnknownOpcode { opcode: inst.opcode, word_offset: inst.word_offset }
+    }
+
+    // Validate Result Type ID and Result ID bounds.
+    let min_words: u64 = 1u64
+        + (if info.has_result_type { 1u64 } else { 0u64 })
+        + (if info.has_result_id { 1u64 } else { 0u64 })
+    if inst.word_count.to_u64() < min_words {
+        fail .OperandOutOfBounds { index: min_words - 1u64, count: inst.word_count.to_u64() }
+    }
+    if inst.result_type() is .Some(rt) {
+        if rt == 0u32 || rt >= bound {
+            fail .InvalidResultType { type_id: rt, bound: bound, word_offset: inst.word_offset }
+        }
+    }
+    let defined_id: u32 = 0u32
+    if inst.result_id() is .Some(rid) {
+        if rid == 0u32 || rid >= bound {
+            fail .InvalidResultId { id: rid, bound: bound, word_offset: inst.word_offset }
+        }
+        defined_id = rid
+        rep.defined_id_count += 1u32
+        if rid > rep.max_id_seen {
+            rep.max_id_seen = rid
+        }
+    }
+
+    validate_inst_operands(inst, bound, opts.validate_strings)?
+
+    let op: u16 = inst.opcode
+    let tag: u8 = info.section_tag
+
+    // Function & basic block structural instructions.
+    if op == OP_FUNCTION {
+        if st.in_function {
+            fail .NestedFunction { word_offset: inst.word_offset }
+        }
+        if st.section < LAYOUT_FUNCTION_DECL {
+            st.section = LAYOUT_FUNCTION_DECL
+        }
+        st.in_function = true
+        st.in_block = false
+        st.seen_block_in_fn = false
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+    if op == OP_FUNCTION_PARAMETER {
+        if !st.in_function {
+            fail .DetachedFunctionParameter { word_offset: inst.word_offset }
+        }
+        if st.seen_block_in_fn {
+            fail .ParameterAfterBlock { word_offset: inst.word_offset }
+        }
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+    if op == OP_LABEL {
+        if !st.in_function {
+            fail .DetachedBlock { word_offset: inst.word_offset }
+        }
+        if st.in_block {
+            fail .NestedBlock { word_offset: inst.word_offset }
+        }
+        st.in_block = true
+        st.seen_block_in_fn = true
+        st.section = LAYOUT_FUNCTION_DEF
+        rep.block_count += 1u32
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+    if op == OP_FUNCTION_END {
+        if !st.in_function {
+            fail .MismatchedFunctionEnd { word_offset: inst.word_offset }
+        }
+        if st.in_block {
+            fail .UnclosedBlock { word_offset: inst.word_offset }
+        }
+        if !st.seen_block_in_fn {
+            if st.section > LAYOUT_FUNCTION_DECL {
+                fail .SectionOrderViolation {
+                    expected_min: st.section,
+                    found: LAYOUT_FUNCTION_DECL,
+                    opcode: op,
+                    word_offset: inst.word_offset,
+                }
+            }
+            rep.function_decl_count += 1u32
+        } else {
+            rep.function_def_count += 1u32
+        }
+        st.in_function = false
+        st.seen_block_in_fn = false
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+
+    // Block terminators.
+    if info.is_terminator {
+        if !st.in_block {
+            fail .MismatchedTerminator { word_offset: inst.word_offset }
+        }
+        st.in_block = false
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+
+    // Context-sensitive instructions: OpVariable, OpUndef, OpLine, OpNoLine.
+    if tag == SEC_TAG_GLOBAL_OR_LOCAL {
+        if st.in_function {
+            if !st.in_block {
+                fail .DetachedInstruction { opcode: op, word_offset: inst.word_offset }
+            }
+            rep.instruction_count += 1u64
+            return defined_id
+        }
+        if LAYOUT_TYPES_CONSTANTS_GLOBALS < st.section {
+            fail .SectionOrderViolation {
+                expected_min: st.section,
+                found: LAYOUT_TYPES_CONSTANTS_GLOBALS,
+                opcode: op,
+                word_offset: inst.word_offset,
+            }
+        }
+        st.section = LAYOUT_TYPES_CONSTANTS_GLOBALS
+        if op == OP_VARIABLE {
+            rep.global_var_count += 1u32
+        }
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+
+    if tag == SEC_TAG_LOCATION_DEBUG {
+        if st.in_function {
+            if !st.in_block {
+                fail .DetachedInstruction { opcode: op, word_offset: inst.word_offset }
+            }
+            rep.instruction_count += 1u64
+            return defined_id
+        }
+        if LAYOUT_TYPES_CONSTANTS_GLOBALS < st.section {
+            fail .SectionOrderViolation {
+                expected_min: st.section,
+                found: LAYOUT_TYPES_CONSTANTS_GLOBALS,
+                opcode: op,
+                word_offset: inst.word_offset,
+            }
+        }
+        st.section = LAYOUT_TYPES_CONSTANTS_GLOBALS
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+
+    // Body-only instructions (and OpNop inside blocks).
+    if tag == SEC_TAG_BODY || tag == SEC_TAG_NOP {
+        if !st.in_block {
+            fail .DetachedInstruction { opcode: op, word_offset: inst.word_offset }
+        }
+        rep.instruction_count += 1u64
+        return defined_id
+    }
+
+    // Module-level §2.4 sections (never valid inside an open function).
+    if st.in_function {
+        fail .SectionOrderViolation {
+            expected_min: st.section,
+            found: tag,
+            opcode: op,
+            word_offset: inst.word_offset,
+        }
+    }
+
+    let sec: u8 = match tag {
+        SEC_TAG_CAPABILITY => {
+            rep.capability_count += 1u32
+            LAYOUT_CAPABILITY
+        }
+        SEC_TAG_EXTENSION => {
+            rep.extension_count += 1u32
+            LAYOUT_EXTENSION
+        }
+        SEC_TAG_EXT_INST_IMPORT => {
+            rep.ext_inst_import_count += 1u32
+            LAYOUT_EXT_INST_IMPORT
+        }
+        SEC_TAG_MEMORY_MODEL => {
+            if st.seen_memory_model {
+                fail .DuplicateMemoryModel { word_offset: inst.word_offset }
+            }
+            st.seen_memory_model = true
+            LAYOUT_MEMORY_MODEL
+        }
+        SEC_TAG_ENTRY_POINT => {
+            rep.entry_point_count += 1u32
+            LAYOUT_ENTRY_POINT
+        }
+        SEC_TAG_EXECUTION_MODE => {
+            rep.execution_mode_count += 1u32
+            LAYOUT_EXECUTION_MODE
+        }
+        SEC_TAG_DEBUG_SOURCE => LAYOUT_DEBUG_SOURCE,
+        SEC_TAG_DEBUG_NAME => LAYOUT_DEBUG_NAME,
+        SEC_TAG_DEBUG_MODULE_PROCESSED => LAYOUT_DEBUG_PROCESSED,
+        SEC_TAG_ANNOTATION => {
+            rep.annotation_count += 1u32
+            LAYOUT_ANNOTATION
+        }
+        SEC_TAG_TYPE_OR_CONST => {
+            if is_type_opcode(op) {
+                rep.type_count += 1u32
+            } else if is_constant_opcode(op) {
+                rep.constant_count += 1u32
+            }
+            LAYOUT_TYPES_CONSTANTS_GLOBALS
+        }
+        _ => LAYOUT_TYPES_CONSTANTS_GLOBALS,
+    }
+
+    if sec < st.section {
+        fail .SectionOrderViolation {
+            expected_min: st.section,
+            found: sec,
+            opcode: op,
+            word_offset: inst.word_offset,
+        }
+    }
+    st.section = sec
+    rep.instruction_count += 1u64
+    defined_id
+}
+
+/// Zero-allocation structural, §2.4 section-order, ID-bound, string, and CFG validator.
+///
+/// Proven heap-free (`@budget(max_heap_allocs: 0)`). Checks everything except
+/// cross-instruction duplicate SSA `result_id` tracking (use `validate_view` or
+/// `validate_module` when SSA uniqueness checking is also required).
+pub fn validate_structure_zero_alloc(
+    view: SpirvModuleView,
+    opts: ValidationOptions,
+) -> ValidationReport fails { SpirvError } {
+    let st: SectionState = SectionState.new()
+    let rep: ValidationReport = empty_report()
+    let bound: u32 = view.header.bound
+    let it: InstIter = view.instructions()
+    loop {
+        let .Some(inst) = it.next()? else { break }
+        let _ = step_validation(mut st, mut rep, inst, bound, opts)?
+    }
+    if st.in_block {
+        fail .UnclosedBlock { word_offset: view.total_words() }
+    }
+    if st.in_function {
+        fail .UnclosedFunction
+    }
+    if opts.require_memory_model && !st.seen_memory_model {
+        fail .MissingMemoryModel
+    }
+    rep
+}
+
+/// Full SPIR-V §2.4 validation over a parsed `SpirvModuleView` with custom `ValidationOptions`.
+///
+/// In addition to all zero-alloc structural checks, enforces strict SSA `result_id`
+/// uniqueness using an O(1) flat bitset for `bound <= 1_048_576` or a `Set<u32>` fallback
+/// for sparse/huge bounds.
+pub fn validate_view_with(
+    view: SpirvModuleView,
+    opts: ValidationOptions,
+) -> ValidationReport fails { SpirvError } {
+    if !opts.check_unique_ids {
+        return validate_structure_zero_alloc(view, opts)?
+    }
+    let st: SectionState = SectionState.new()
+    let rep: ValidationReport = empty_report()
+    let bound: u32 = view.header.bound
+    let use_bitset: bool = bound <= BITSET_MAX_BOUND
+
+    let bitset_words: u64 = if use_bitset {
+        (bound.to_u64() + 63u64) >> 6u64
+    } else {
+        0u64
+    }
+    let seen_bits: Vec<u64> = Vec.filled<u64>(bitset_words, 0u64)
+    let seen_set: Set<u32> = Set.new<u32>()
+
+    let it: InstIter = view.instructions()
+    loop {
+        let .Some(inst) = it.next()? else { break }
+        let rid: u32 = step_validation(mut st, mut rep, inst, bound, opts)?
+        if rid != 0u32 {
+            if use_bitset {
+                let idx: u64 = rid.to_u64() >> 6u64
+                let mask: u64 = 1u64 << (rid.to_u64() & 63u64)
+                let cur: u64 = seen_bits[idx]
+                if (cur & mask) != 0u64 {
+                    fail .DuplicateResultId { id: rid, word_offset: inst.word_offset }
+                }
+                seen_bits[idx] = cur | mask
+            } else {
+                let inserted: bool = seen_set.insert(rid)
+                if !inserted {
+                    fail .DuplicateResultId { id: rid, word_offset: inst.word_offset }
+                }
+            }
+        }
+    }
+    if st.in_block {
+        fail .UnclosedBlock { word_offset: view.total_words() }
+    }
+    if st.in_function {
+        fail .UnclosedFunction
+    }
+    if opts.require_memory_model && !st.seen_memory_model {
+        fail .MissingMemoryModel
+    }
+    rep
+}
+
+/// Strict SPIR-V §2.4 structural and SSA uniqueness validation over a `SpirvModuleView`.
+pub fn validate_view(view: SpirvModuleView) -> ValidationReport fails { SpirvError } {
+    validate_view_with(view, ValidationOptions.strict())?
+}
+
+/// Strict SPIR-V §2.4 header, stream, section-order, CFG, string, and SSA uniqueness validation
+/// directly over raw SPIR-V bytes (`[u8]`, Little-Endian or Big-Endian).
+pub fn validate_module(bytes: [u8]) -> ValidationReport fails { SpirvError } {
+    let view: SpirvModuleView = SpirvModuleView.parse(bytes)?
+    validate_view(view)?
+}

@@ -1,0 +1,132 @@
+/// Zero-allocation error taxonomy (`SpirvError`), byte-order utilities, and
+/// checked binary helpers for Khronos SPIR-V 1.0–1.6 modules.
+///
+/// Every error variant is `@derive(Copy, Eq, Show)` so `@budget(max_heap_allocs: 0)`
+/// readers and validators stay completely heap-free on both success and error paths.
+namespace spirv_wire
+
+/// Enum kind tags reported inside `SpirvError.UnknownEnumValue`.
+pub const ENUM_KIND_SOURCE_LANGUAGE: u8 = 1u8
+pub const ENUM_KIND_EXECUTION_MODEL: u8 = 2u8
+pub const ENUM_KIND_ADDRESSING_MODEL: u8 = 3u8
+pub const ENUM_KIND_MEMORY_MODEL: u8 = 4u8
+pub const ENUM_KIND_EXECUTION_MODE: u8 = 5u8
+pub const ENUM_KIND_STORAGE_CLASS: u8 = 6u8
+pub const ENUM_KIND_DIM: u8 = 7u8
+pub const ENUM_KIND_IMAGE_FORMAT: u8 = 8u8
+pub const ENUM_KIND_DECORATION: u8 = 9u8
+pub const ENUM_KIND_CAPABILITY: u8 = 10u8
+pub const ENUM_KIND_BUILT_IN: u8 = 11u8
+
+/// All recoverable parsing, decoding, structural validation, and building errors
+/// for Khronos SPIR-V 1.0–1.6 binary modules.
+@derive(Copy, Eq, Show)
+pub enum SpirvError {
+    /// Input buffer ended before the required number of bytes or words was available.
+    Truncated { pub needed: u64, pub available: u64 }
+    /// Input byte slice length was not a multiple of 4 bytes (one SPIR-V word).
+    UnalignedLength { pub byte_len: u64 }
+    /// First word did not match SPIR-V magic `0x07230203` in either little-endian or big-endian.
+    InvalidMagic { pub found: u32 }
+    /// Header version word was malformed or outside supported SPIR-V `1.0`..`1.6`.
+    UnsupportedVersion { pub major: u8, pub minor: u8, pub raw: u32 }
+    /// Header reserved schema word (word 4) was non-zero.
+    NonZeroSchema { pub schema: u32 }
+    /// An instruction declared `word_count == 0` (invalid; minimum is 1).
+    ZeroWordCount { pub word_offset: u64 }
+    /// An instruction declared `word_count` extending past the end of the module stream.
+    InstructionTruncated { pub word_offset: u64, pub word_count: u16, pub available_words: u64 }
+    /// Requested operand index exceeded the instruction's available operand words.
+    OperandOutOfBounds { pub index: u64, pub count: u64 }
+    /// SPIR-V literal string operand had no NUL (`0x00`) terminator within the instruction bounds.
+    UnterminatedString { pub word_offset: u64 }
+    /// SPIR-V literal string had non-zero padding bytes after its NUL terminator in its final word.
+    InvalidStringPadding { pub word_offset: u64 }
+    /// SPIR-V literal string bytes before the NUL terminator were not valid UTF-8.
+    InvalidUtf8 { pub word_offset: u64 }
+    /// Raw SPIR-V word did not match any known discriminant for the requested enum kind.
+    UnknownEnumValue { pub kind: u8, pub raw: u32 }
+    /// Opcode was not recognized in the SPIR-V core instruction table.
+    UnknownOpcode { pub opcode: u16, pub word_offset: u64 }
+    /// Instruction result ID was `0` or `>= header.bound`.
+    InvalidResultId { pub id: u32, pub bound: u32, pub word_offset: u64 }
+    /// Instruction result type ID was `0` or `>= header.bound`.
+    InvalidResultType { pub type_id: u32, pub bound: u32, pub word_offset: u64 }
+    /// SSA result ID was defined more than once in the module.
+    DuplicateResultId { pub id: u32, pub word_offset: u64 }
+    /// Instruction violated the SPIR-V §2.4 canonical logical section ordering.
+    SectionOrderViolation { pub expected_min: u8, pub found: u8, pub opcode: u16, pub word_offset: u64 }
+    /// Module contained no `OpMemoryModel` instruction.
+    MissingMemoryModel
+    /// Module contained more than one `OpMemoryModel` instruction.
+    DuplicateMemoryModel { pub word_offset: u64 }
+    /// `OpFunction` appeared while already inside an open function.
+    NestedFunction { pub word_offset: u64 }
+    /// Module ended before closing an open `OpFunction` with `OpFunctionEnd`.
+    UnclosedFunction
+    /// `OpFunctionEnd` appeared outside any open function.
+    MismatchedFunctionEnd { pub word_offset: u64 }
+    /// `OpFunctionParameter` appeared outside an open function.
+    DetachedFunctionParameter { pub word_offset: u64 }
+    /// `OpFunctionParameter` appeared after a basic block `OpLabel` in the same function.
+    ParameterAfterBlock { pub word_offset: u64 }
+    /// `OpLabel` appeared outside an open function.
+    DetachedBlock { pub word_offset: u64 }
+    /// `OpLabel` appeared before the preceding block ended with a terminator instruction.
+    NestedBlock { pub word_offset: u64 }
+    /// A basic block did not end with a valid terminator instruction before `OpFunctionEnd` or EOF.
+    UnclosedBlock { pub word_offset: u64 }
+    /// A block terminator instruction appeared outside any open basic block.
+    MismatchedTerminator { pub word_offset: u64 }
+    /// A function-body instruction appeared outside any open basic block.
+    DetachedInstruction { pub opcode: u16, pub word_offset: u64 }
+    /// Builder received an out-of-order or invalid call (e.g. ending a function not started).
+    InvalidBuilderState
+    /// An instruction exceeded the SPIR-V 16-bit maximum word count (`65535`).
+    WordCountOverflow { pub words: u64 }
+    /// Checked arithmetic overflowed.
+    IntegerOverflow
+}
+
+/// Byte-swap a 32-bit SPIR-V word (used for Big-Endian word streams).
+@inline(always)
+pub fn swap_bytes_u32(w: u32) -> u32 {
+    ((w & 0x0000_00FFu32) << 24u32)
+        | ((w & 0x0000_FF00u32) << 8u32)
+        | ((w & 0x00FF_0000u32) >> 8u32)
+        | ((w & 0xFF00_0000u32) >> 24u32)
+}
+
+/// Zero-allocation byte slice equality.
+@inline(always)
+pub fn slice_eq(a: [u8], b: [u8]) -> bool {
+    let n: u64 = a.len()
+    if n != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Zero-allocation equality between a byte slice and a UTF-8 `str`.
+@inline(always)
+pub fn slice_eq_str(a: [u8], s: str) -> bool {
+    let n: u64 = a.len()
+    if n != s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] != s.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}

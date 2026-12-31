@@ -1,0 +1,699 @@
+/// Comprehensive tests for `SpirvBuilder`, §2.4 structural validator (`validate_module`,
+/// `validate_structure_zero_alloc`), and `spirv-dis` text disassembler (`disassemble_module`)
+/// covering Vertex, Fragment PBR, and Compute shaders plus all structural error paths.
+namespace spirv_wire
+
+/// Helper: build a realistic Vertex shader with UBO MVP transform + position/normal outputs.
+priv fn build_vertex_shader() -> Vec<u8> fails { SpirvError } {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    let _ = b.ext_inst_import("GLSL.std.450")?
+    b.memory_model(.Logical, .GLSL450)
+    b.source(.GLSL, 450u32)
+
+    let void_t: u32 = b.type_void()
+    let f32_t: u32 = b.type_float(32u32)
+    let i32_t: u32 = b.type_int(32u32, 1u32)
+    let v3f_t: u32 = b.type_vector(f32_t, 3u32)
+    let v4f_t: u32 = b.type_vector(f32_t, 4u32)
+    let m4f_t: u32 = b.type_matrix(v4f_t, 4u32)
+    let ubo_t: u32 = b.type_struct([m4f_t])?
+
+    let ptr_in_v3: u32 = b.type_pointer(.Input, v3f_t)
+    let ptr_out_v4: u32 = b.type_pointer(.Output, v4f_t)
+    let ptr_ubo: u32 = b.type_pointer(.Uniform, ubo_t)
+    let ptr_ubo_m4: u32 = b.type_pointer(.Uniform, m4f_t)
+    let fn_t: u32 = b.type_function(void_t, [])?
+
+    let c_zero_i: u32 = b.constant_i32(i32_t, 0i32)
+    let c_one_f: u32 = b.constant_f32(f32_t, 1.0f32)
+
+    let in_pos: u32 = b.global_variable(ptr_in_v3, .Input, .None)
+    let out_pos: u32 = b.global_variable(ptr_out_v4, .Output, .None)
+    let ubo_var: u32 = b.global_variable(ptr_ubo, .Uniform, .None)
+
+    b.decorate(ubo_t, .Block, [])?
+    b.member_decorate(ubo_t, 0u32, .ColMajor, [])?
+    b.member_decorate(ubo_t, 0u32, .Offset, [0u32])?
+    b.member_decorate(ubo_t, 0u32, .MatrixStride, [16u32])?
+    b.decorate(ubo_var, .DescriptorSet, [0u32])?
+    b.decorate(ubo_var, .Binding, [0u32])?
+    b.decorate(in_pos, .Location, [0u32])?
+    b.decorate(out_pos, .BuiltIn, [BuiltIn.Position.to_u32()])?
+
+    b.name(ubo_t, "CameraUBO")?
+    b.member_name(ubo_t, 0u32, "mvp")?
+    b.name(in_pos, "in_position")?
+    b.name(out_pos, "gl_Position")?
+
+    let main_fn: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let _ = b.begin_block()?
+    let p3: u32 = b.load(v3f_t, in_pos)?
+    let px: u32 = b.composite_extract(f32_t, p3, [0u32])?
+    let py: u32 = b.composite_extract(f32_t, p3, [1u32])?
+    let pz: u32 = b.composite_extract(f32_t, p3, [2u32])?
+    let p4: u32 = b.composite_construct(v4f_t, [px, py, pz, c_one_f])?
+    let mvp_ptr: u32 = b.access_chain(ptr_ubo_m4, ubo_var, [c_zero_i])?
+    let mvp: u32 = b.load(m4f_t, mvp_ptr)?
+    let clip: u32 = b.matrix_times_vector(v4f_t, mvp, p4)?
+    b.store(out_pos, clip)?
+    b.ret()?
+    b.end_function()?
+
+    b.name(main_fn, "main")?
+    b.entry_point(.Vertex, main_fn, "main", [in_pos, out_pos])?
+    b.finish_bytes()?
+}
+
+/// Helper: build a realistic Fragment PBR shader with texture sample, GLSL.std.450 math, and branch+phi.
+priv fn build_fragment_pbr_shader() -> Vec<u8> fails { SpirvError } {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    let glsl: u32 = b.ext_inst_import("GLSL.std.450")?
+    b.memory_model(.Logical, .GLSL450)
+    b.source(.GLSL, 450u32)
+
+    let void_t: u32 = b.type_void()
+    let bool_t: u32 = b.type_bool()
+    let f32_t: u32 = b.type_float(32u32)
+    let v2f_t: u32 = b.type_vector(f32_t, 2u32)
+    let v3f_t: u32 = b.type_vector(f32_t, 3u32)
+    let v4f_t: u32 = b.type_vector(f32_t, 4u32)
+    let img_t: u32 = b.type_image(f32_t, .Dim2D, 0u32, 0u32, 0u32, 1u32, .Unknown)
+    let simg_t: u32 = b.type_sampled_image(img_t)
+
+    let ptr_in_v2: u32 = b.type_pointer(.Input, v2f_t)
+    let ptr_in_v3: u32 = b.type_pointer(.Input, v3f_t)
+    let ptr_out_v4: u32 = b.type_pointer(.Output, v4f_t)
+    let ptr_simg: u32 = b.type_pointer(.UniformConstant, simg_t)
+    let fn_t: u32 = b.type_function(void_t, [])?
+
+    let c_zero: u32 = b.constant_f32(f32_t, 0.0f32)
+    let c_one: u32 = b.constant_f32(f32_t, 1.0f32)
+    let c_ambient: u32 = b.constant_f32(f32_t, 0.05f32)
+    let c_lx: u32 = b.constant_f32(f32_t, 0.57735f32)
+    let c_light_dir: u32 = b.constant_composite(v3f_t, [c_lx, c_lx, c_lx])?
+
+    let in_uv: u32 = b.global_variable(ptr_in_v2, .Input, .None)
+    let in_norm: u32 = b.global_variable(ptr_in_v3, .Input, .None)
+    let albedo_tex: u32 = b.global_variable(ptr_simg, .UniformConstant, .None)
+    let out_color: u32 = b.global_variable(ptr_out_v4, .Output, .None)
+
+    b.decorate(in_uv, .Location, [0u32])?
+    b.decorate(in_norm, .Location, [1u32])?
+    b.decorate(albedo_tex, .DescriptorSet, [0u32])?
+    b.decorate(albedo_tex, .Binding, [1u32])?
+    b.decorate(out_color, .Location, [0u32])?
+
+    let main_fn: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let entry_lbl: u32 = b.begin_block()?
+    let _ = entry_lbl
+    let uv: u32 = b.load(v2f_t, in_uv)?
+    let n_raw: u32 = b.load(v3f_t, in_norm)?
+    let n_dir: u32 = b.ext_inst(v3f_t, glsl, GLSL_STD_450_NORMALIZE, [n_raw])?
+    let simg: u32 = b.load(simg_t, albedo_tex)?
+    let texel: u32 = b.image_sample_implicit_lod(v4f_t, simg, uv)?
+    let rgb: u32 = b.vector_shuffle(v3f_t, texel, texel, [0u32, 1u32, 2u32])?
+    let ndotl: u32 = b.dot(f32_t, n_dir, c_light_dir)?
+    let cond: u32 = b.binary_op(OP_F_ORD_GREATER_THAN, bool_t, ndotl, c_zero)?
+
+    let then_lbl: u32 = b.alloc_id()
+    let else_lbl: u32 = b.alloc_id()
+    let merge_lbl: u32 = b.alloc_id()
+    b.selection_merge(merge_lbl, SEL_CTRL_NONE)?
+    b.branch_conditional(cond, then_lbl, else_lbl)?
+
+    let _ = b.begin_block_with_id(then_lbl)?
+    let lit_then: u32 = b.fadd(f32_t, ndotl, c_ambient)?
+    b.branch(merge_lbl)?
+
+    let _ = b.begin_block_with_id(else_lbl)?
+    b.branch(merge_lbl)?
+
+    let _ = b.begin_block_with_id(merge_lbl)?
+    let diffuse: u32 = b.phi(f32_t, [lit_then, then_lbl, c_ambient, else_lbl])?
+    let clamped: u32 = b.ext_inst(f32_t, glsl, GLSL_STD_450_FCLAMP, [diffuse, c_zero, c_one])?
+    let shaded: u32 = b.vector_times_scalar(v3f_t, rgb, clamped)?
+    let r: u32 = b.composite_extract(f32_t, shaded, [0u32])?
+    let g: u32 = b.composite_extract(f32_t, shaded, [1u32])?
+    let bl: u32 = b.composite_extract(f32_t, shaded, [2u32])?
+    let rgba: u32 = b.composite_construct(v4f_t, [r, g, bl, c_one])?
+    b.store(out_color, rgba)?
+    b.ret()?
+    b.end_function()?
+
+    b.entry_point(.Fragment, main_fn, "fs_main", [in_uv, in_norm, out_color])?
+    b.execution_mode(main_fn, .OriginUpperLeft, [])?
+    b.finish_bytes()?
+}
+
+/// Helper: build a realistic Compute shader with StorageBuffer RuntimeArray, loop, and barrier.
+priv fn build_compute_shader() -> Vec<u8> fails { SpirvError } {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.memory_model(.Logical, .GLSL450)
+
+    let void_t: u32 = b.type_void()
+    let bool_t: u32 = b.type_bool()
+    let u32_t: u32 = b.type_int(32u32, 0u32)
+    let f32_t: u32 = b.type_float(32u32)
+    let v3u_t: u32 = b.type_vector(u32_t, 3u32)
+    let rarr_t: u32 = b.type_runtime_array(f32_t)
+    let ssbo_t: u32 = b.type_struct([rarr_t])?
+
+    let ptr_in_v3u: u32 = b.type_pointer(.Input, v3u_t)
+    let ptr_ssbo: u32 = b.type_pointer(.StorageBuffer, ssbo_t)
+    let ptr_ssbo_f32: u32 = b.type_pointer(.StorageBuffer, f32_t)
+    let fn_t: u32 = b.type_function(void_t, [])?
+
+    let c0: u32 = b.constant_u32(u32_t, 0u32)
+    let c1: u32 = b.constant_u32(u32_t, 1u32)
+    let c8: u32 = b.constant_u32(u32_t, 8u32)
+    let c_scope_wg: u32 = b.constant_u32(u32_t, SCOPE_WORKGROUP)
+    let c_sem: u32 = b.constant_u32(u32_t, MEM_SEM_ACQUIRE_RELEASE | MEM_SEM_WORKGROUP_MEMORY)
+    let c_f0: u32 = b.constant_f32(f32_t, 0.0f32)
+    let c_f_scale: u32 = b.constant_f32(f32_t, 0.125f32)
+
+    let gid_var: u32 = b.global_variable(ptr_in_v3u, .Input, .None)
+    let buf_var: u32 = b.global_variable(ptr_ssbo, .StorageBuffer, .None)
+
+    b.decorate(gid_var, .BuiltIn, [BuiltIn.GlobalInvocationId.to_u32()])?
+    b.decorate(rarr_t, .ArrayStride, [4u32])?
+    b.decorate(ssbo_t, .Block, [])?
+    b.member_decorate(ssbo_t, 0u32, .Offset, [0u32])?
+    b.decorate(buf_var, .DescriptorSet, [0u32])?
+    b.decorate(buf_var, .Binding, [0u32])?
+
+    let main_fn: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let entry_lbl: u32 = b.begin_block()?
+    let gid: u32 = b.load(v3u_t, gid_var)?
+    let base_idx: u32 = b.composite_extract(u32_t, gid, [0u32])?
+
+    let hdr_lbl: u32 = b.alloc_id()
+    let body_lbl: u32 = b.alloc_id()
+    let cont_lbl: u32 = b.alloc_id()
+    let exit_lbl: u32 = b.alloc_id()
+    b.branch(hdr_lbl)?
+
+    let _ = b.begin_block_with_id(hdr_lbl)?
+    let next_i_id: u32 = b.alloc_id()
+    let next_acc_id: u32 = b.alloc_id()
+    // Emit loop phis with reserved back-edge IDs? Better: allocate clean locals or compute before continue.
+    let _ = (next_i_id, next_acc_id)
+    let ptr_fn_u32: u32 = b.type_pointer(.Function, u32_t)
+    let ptr_fn_f32: u32 = b.type_pointer(.Function, f32_t)
+    let _ = (ptr_fn_u32, ptr_fn_f32, entry_lbl)
+    let cond: u32 = b.binary_op(OP_U_LESS_THAN, bool_t, base_idx, c8)?
+    b.loop_merge(exit_lbl, cont_lbl, LOOP_CTRL_UNROLL)?
+    b.branch_conditional(cond, body_lbl, exit_lbl)?
+
+    let _ = b.begin_block_with_id(body_lbl)?
+    let elem_ptr: u32 = b.access_chain(ptr_ssbo_f32, buf_var, [c0, base_idx])?
+    let v: u32 = b.load(f32_t, elem_ptr)?
+    let scaled: u32 = b.fmul(f32_t, v, c_f_scale)?
+    let sum: u32 = b.fadd(f32_t, scaled, c_f0)?
+    b.store(elem_ptr, sum)?
+    b.control_barrier(c_scope_wg, c_scope_wg, c_sem)?
+    b.branch(cont_lbl)?
+
+    let _ = b.begin_block_with_id(cont_lbl)?
+    let _ = b.iadd(u32_t, base_idx, c1)?
+    b.branch(hdr_lbl)?
+
+    let _ = b.begin_block_with_id(exit_lbl)?
+    b.ret()?
+    b.end_function()?
+
+    b.entry_point(.GLCompute, main_fn, "cs_reduce", [gid_var])?
+    b.execution_mode(main_fn, .LocalSize, [16u32, 16u32, 1u32])?
+    b.finish_bytes()?
+}
+
+test "vertex_shader_roundtrip_validate_and_disassemble" {
+    let bin: Vec<u8> = build_vertex_shader()?
+    let rep: ValidationReport = validate_module(bin.view_of())?
+    assert rep.capability_count == 1u32
+    assert rep.ext_inst_import_count == 1u32
+    assert rep.entry_point_count == 1u32
+    assert rep.annotation_count == 8u32
+    assert rep.global_var_count == 3u32
+    assert rep.function_def_count == 1u32
+    assert rep.block_count == 1u32
+    assert rep.instruction_count > 35u64
+
+    let text: str = disassemble_module(bin.view_of())?
+    assert text.contains("; SPIR-V")
+    assert text.contains("; Version: 1.5")
+    assert text.contains("OpCapability Shader")
+    assert text.contains("OpExtInstImport \"GLSL.std.450\"")
+    assert text.contains("OpMemoryModel Logical GLSL450")
+    assert text.contains("OpEntryPoint Vertex")
+    assert text.contains("OpDecorate")
+    assert text.contains("BuiltIn Position")
+    assert text.contains("OpMatrixTimesVector")
+    assert text.contains("OpReturn")
+    assert text.contains("OpFunctionEnd")
+}
+
+test "fragment_pbr_shader_validate_and_disassemble" {
+    let bin: Vec<u8> = build_fragment_pbr_shader()?
+    let rep: ValidationReport = validate_module(bin.view_of())?
+    assert rep.entry_point_count == 1u32
+    assert rep.execution_mode_count == 1u32
+    assert rep.function_def_count == 1u32
+    assert rep.block_count == 4u32
+
+    let text: str = disassemble_module(bin.view_of())?
+    assert text.contains("OpEntryPoint Fragment")
+    assert text.contains("OriginUpperLeft")
+    assert text.contains("OpTypeImage")
+    assert text.contains("Dim2D")
+    assert text.contains("OpImageSampleImplicitLod")
+    assert text.contains("Normalize")
+    assert text.contains("FClamp")
+    assert text.contains("OpSelectionMerge")
+    assert text.contains("OpPhi")
+}
+
+test "compute_shader_validate_and_disassemble" {
+    let bin: Vec<u8> = build_compute_shader()?
+    let rep: ValidationReport = validate_module(bin.view_of())?
+    assert rep.entry_point_count == 1u32
+    assert rep.execution_mode_count == 1u32
+    assert rep.block_count == 5u32
+
+    let text: str = disassemble_module(bin.view_of())?
+    assert text.contains("OpEntryPoint GLCompute")
+    assert text.contains("LocalSize 16 16 1")
+    assert text.contains("GlobalInvocationId")
+    assert text.contains("ArrayStride 4")
+    assert text.contains("OpLoopMerge")
+    assert text.contains("Unroll")
+    assert text.contains("OpControlBarrier")
+}
+
+test "all_11_sections_with_function_decl_and_def_le_and_be" {
+    let b: SpirvBuilder = SpirvBuilder.with_version(1u8, 6u8, GENERATOR_RSPIRV)?
+    // Section 1: Capabilities
+    b.capability(.Shader)
+    b.capability(.Linkage)
+    // Section 2: Extensions
+    b.extension("SPV_KHR_storage_buffer_storage_class")?
+    // Section 3: ExtInstImport
+    let glsl: u32 = b.ext_inst_import("GLSL.std.450")?
+    // Section 4: MemoryModel
+    b.memory_model(.Logical, .GLSL450)
+    // Section 7a: Debug source & string
+    let _ = b.string("test.glsl")?
+    b.source(.GLSL, 460u32)
+    // Section 7c: ModuleProcessed
+    b.module_processed("spirv_wire-0.1.0")?
+
+    // Section 9: Types, Constants, SpecConstants, Globals
+    let void_t: u32 = b.type_void()
+    let f32_t: u32 = b.type_float(32u32)
+    let fn_helper_t: u32 = b.type_function(f32_t, [f32_t])?
+    let fn_main_t: u32 = b.type_function(void_t, [])?
+    let c_half: u32 = b.constant_f32(f32_t, 0.5f32)
+    let spec_k: u32 = b.spec_constant_u32(b.type_int(32u32, 0u32), 4u32)
+    b.decorate(spec_k, .SpecId, [0u32])?
+
+    // Section 10: Function Declaration (no blocks)
+    let helper_decl: u32 = b.begin_function(f32_t, FUNC_CTRL_PURE, fn_helper_t)?
+    let _ = b.function_parameter(f32_t)?
+    b.end_function()?
+
+    // Section 11: Function Definition (with blocks)
+    let main_fn: u32 = b.begin_function(void_t, FUNC_CTRL_INLINE | FUNC_CTRL_CONST, fn_main_t)?
+    let _ = b.begin_block()?
+    let call_res: u32 = b.function_call(f32_t, helper_decl, [c_half])?
+    let _ = b.ext_inst(f32_t, glsl, GLSL_STD_450_FABS, [call_res])?
+    b.ret()?
+    b.end_function()?
+
+    // Sections 5, 6, 7b (added out of order; builder emits in §2.4 canonical order!)
+    b.entry_point(.Fragment, main_fn, "main", [])?
+    b.execution_mode(main_fn, .OriginUpperLeft, [])?
+    b.name(main_fn, "main")?
+    b.name(helper_decl, "helper_fn")?
+
+    let le_bin: Vec<u8> = b.finish_bytes()?
+    let be_bin: Vec<u8> = b.finish_bytes_be()?
+
+    let rep_le: ValidationReport = validate_module(le_bin.view_of())?
+    let rep_be: ValidationReport = validate_module(be_bin.view_of())?
+    assert rep_le == rep_be
+    assert rep_le.capability_count == 2u32
+    assert rep_le.extension_count == 1u32
+    assert rep_le.ext_inst_import_count == 1u32
+    assert rep_le.entry_point_count == 1u32
+    assert rep_le.execution_mode_count == 1u32
+    assert rep_le.function_decl_count == 1u32
+    assert rep_le.function_def_count == 1u32
+    assert rep_le.block_count == 1u32
+
+    let dis_le: str = disassemble_module(le_bin.view_of())?
+    let dis_be: str = disassemble_module(be_bin.view_of())?
+    assert dis_le == dis_be
+    assert dis_le.contains("Inline|Const")
+    assert dis_le.contains("OpFunctionCall")
+}
+
+priv fn raw_module_bytes(bound: u32, inst_words: [u32]) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity((5u64 + inst_words.len()) * 4u64)
+    out.push_u32_le(SPIRV_MAGIC)
+    out.push_u32_le(version_word_from(1u8, 5u8))
+    out.push_u32_le(0u32)
+    out.push_u32_le(bound)
+    out.push_u32_le(0u32)
+    let i: u64 = 0u64
+    while i < inst_words.len() {
+        out.push_u32_le(inst_words[i])
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "validator_rejects_missing_and_duplicate_memory_model" {
+    let no_mm: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(2u16, OP_CAPABILITY), 1u32,
+    ])
+    assert (try validate_module(no_mm.view_of())) is .Err(.MissingMemoryModel)
+
+    let dup_mm: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+    ])
+    assert (try validate_module(dup_mm.view_of())) is .Err(.DuplicateMemoryModel { .. })
+}
+
+test "validator_rejects_section_order_violations" {
+    // OpCapability after OpMemoryModel
+    let cap_after_mm: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_CAPABILITY), 1u32,
+    ])
+    assert (try validate_module(cap_after_mm.view_of())) is .Err(.SectionOrderViolation { .. })
+
+    // OpDecorate after OpTypeVoid
+    let dec_after_type: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_DECORATE), 1u32, 0u32,
+    ])
+    assert (try validate_module(dec_after_type.view_of())) is .Err(.SectionOrderViolation { .. })
+
+    // Function declaration after function definition (§2.4 sections 10 & 11)
+    let decl_after_def: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        // Def
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(2u16, OP_LABEL), 4u32,
+        pack_inst_word(1u16, OP_RETURN),
+        pack_inst_word(1u16, OP_FUNCTION_END),
+        // Decl after def -> SectionOrderViolation
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 5u32, 0u32, 2u32,
+        pack_inst_word(1u16, OP_FUNCTION_END),
+    ])
+    assert (try validate_module(decl_after_def.view_of())) is .Err(.SectionOrderViolation { .. })
+}
+
+test "validator_rejects_bound_and_ssa_duplicate_id_errors" {
+    // result_id == 0
+    let id_zero: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 0u32,
+    ])
+    assert (try validate_module(id_zero.view_of())) is .Err(.InvalidResultId { id: 0u32, .. })
+
+    // result_id == bound (must be strictly < bound)
+    let id_oob: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 4u32,
+    ])
+    assert (try validate_module(id_oob.view_of())) is .Err(.InvalidResultId { id: 4u32, bound: 4u32, .. })
+
+    // result_type >= bound
+    let rt_oob: Vec<u8> = raw_module_bytes(4u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(3u16, OP_CONSTANT_TRUE), 9u32, 1u32,
+    ])
+    assert (try validate_module(rt_oob.view_of())) is .Err(.InvalidResultType { type_id: 9u32, bound: 4u32, .. })
+
+    // Duplicate SSA result_id (small-bound O(1) bitset path)
+    let dup_small: Vec<u8> = raw_module_bytes(8u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 2u32,
+        pack_inst_word(2u16, OP_TYPE_BOOL), 2u32,
+    ])
+    assert (try validate_module(dup_small.view_of())) is .Err(.DuplicateResultId { id: 2u32, .. })
+
+    // Duplicate SSA result_id with huge bound (> 1M -> Set<u32> fallback, no OOM!)
+    let dup_huge: Vec<u8> = raw_module_bytes(0x7FFF_FFFFu32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 500_000_000u32,
+        pack_inst_word(2u16, OP_TYPE_BOOL), 500_000_000u32,
+    ])
+    assert (try validate_module(dup_huge.view_of())) is .Err(.DuplicateResultId { id: 500_000_000u32, .. })
+}
+
+test "validator_rejects_cfg_and_function_balance_errors" {
+    // Nested function
+    let nested_fn: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 4u32, 0u32, 2u32,
+    ])
+    assert (try validate_module(nested_fn.view_of())) is .Err(.NestedFunction { .. })
+
+    // Unclosed function at EOF
+    let unclosed_fn: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+    ])
+    assert (try validate_module(unclosed_fn.view_of())) is .Err(.UnclosedFunction)
+
+    // Mismatched OpFunctionEnd
+    let bad_end: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(1u16, OP_FUNCTION_END),
+    ])
+    assert (try validate_module(bad_end.view_of())) is .Err(.MismatchedFunctionEnd { .. })
+
+    // Unclosed block before OpFunctionEnd
+    let unclosed_blk: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(2u16, OP_LABEL), 4u32,
+        pack_inst_word(1u16, OP_FUNCTION_END),
+    ])
+    assert (try validate_module(unclosed_blk.view_of())) is .Err(.UnclosedBlock { .. })
+
+    // Nested OpLabel (missing terminator between two blocks)
+    let nested_blk: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(2u16, OP_LABEL), 4u32,
+        pack_inst_word(2u16, OP_LABEL), 5u32,
+    ])
+    assert (try validate_module(nested_blk.view_of())) is .Err(.NestedBlock { .. })
+
+    // Detached OpLabel outside function
+    let detached_lbl: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_LABEL), 4u32,
+    ])
+    assert (try validate_module(detached_lbl.view_of())) is .Err(.DetachedBlock { .. })
+
+    // Mismatched terminator outside block (OpReturn right after OpFunction without OpLabel)
+    let no_label_ret: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(1u16, OP_RETURN),
+    ])
+    assert (try validate_module(no_label_ret.view_of())) is .Err(.MismatchedTerminator { .. })
+
+    // OpFunctionParameter after OpLabel
+    let param_after_blk: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(2u16, OP_LABEL), 4u32,
+        pack_inst_word(1u16, OP_RETURN),
+        pack_inst_word(3u16, OP_FUNCTION_PARAMETER), 1u32, 5u32,
+    ])
+    assert (try validate_module(param_after_blk.view_of())) is .Err(.ParameterAfterBlock { .. })
+
+    // Detached body instruction (OpFAdd outside any block)
+    let detached_add: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(5u16, OP_F_ADD), 1u32, 2u32, 3u32, 4u32,
+    ])
+    assert (try validate_module(detached_add.view_of())) is .Err(.DetachedInstruction { opcode: 129u16, .. })
+}
+
+test "builder_rejects_invalid_state_and_unknown_opcode_options" {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    let void_t: u32 = b.type_void()
+    let fn_t: u32 = b.type_function(void_t, [])?
+
+    // Cannot emit OpReturn before begin_block
+    assert (try b.ret()) is .Err(.InvalidBuilderState)
+    let _ = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    // Cannot nest begin_function
+    assert (try b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)) is .Err(.InvalidBuilderState)
+    // Cannot finish with unclosed function
+    assert (try b.finish_bytes()) is .Err(.InvalidBuilderState)
+    b.end_function()?
+    let _ = b.finish_bytes()?
+
+    // Unknown opcode rejected strictly, accepted when reject_unknown_opcodes=false
+    let unk_mod: Vec<u8> = raw_module_bytes(10u32, [
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 1u32,
+        pack_inst_word(2u16, OP_TYPE_VOID), 1u32,
+        pack_inst_word(3u16, OP_TYPE_FUNCTION), 2u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 3u32, 0u32, 2u32,
+        pack_inst_word(2u16, OP_LABEL), 4u32,
+        pack_inst_word(1u16, 60000u16),
+        pack_inst_word(1u16, OP_RETURN),
+        pack_inst_word(1u16, OP_FUNCTION_END),
+    ])
+    assert (try validate_module(unk_mod.view_of())) is .Err(.UnknownOpcode { opcode: 60000u16, .. })
+    let opts: ValidationOptions = ValidationOptions {
+        require_memory_model: true,
+        reject_unknown_opcodes: false,
+        check_unique_ids: true,
+        validate_strings: true,
+    }
+    let view: SpirvModuleView = SpirvModuleView.parse(unk_mod.view_of())?
+    let rep: ValidationReport = validate_view_with(view, opts)?
+    assert rep.instruction_count == 8u64
+}
+
+test "rspirv_exact_assemble_function_parameters_word_parity" {
+    // Matches rspirv/binary/assemble.rs `test_assemble_function_parameters` word-for-word!
+    let b: SpirvBuilder = SpirvBuilder.with_version(1u8, 6u8, GENERATOR_RSPIRV)?
+    b.memory_model(.Logical, .Simple)
+    let float_t: u32 = b.type_float(32u32)
+    let ptr_t: u32 = b.type_pointer(.Function, float_t)
+    let fff_t: u32 = b.type_function(float_t, [float_t, float_t])?
+    let _ = b.begin_function(float_t, FUNC_CTRL_CONST, fff_t)?
+    let p1: u32 = b.function_parameter(ptr_t)?
+    let p2: u32 = b.function_parameter(ptr_t)?
+    let _ = b.begin_block()?
+    let v1: u32 = b.load(float_t, p1)?
+    let v2: u32 = b.load(float_t, p2)?
+    let sum: u32 = b.fadd(float_t, v1, v2)?
+    b.ret_value(sum)?
+    b.end_function()?
+
+    let got: Vec<u32> = b.finish_words()?
+    let want: [u32; 49] = [
+        SPIRV_MAGIC, 0x0001_0600u32, 0x000F_0000u32, 11u32, 0u32,
+        pack_inst_word(3u16, OP_MEMORY_MODEL), 0u32, 0u32,
+        pack_inst_word(3u16, OP_TYPE_FLOAT), 1u32, 32u32,
+        pack_inst_word(4u16, OP_TYPE_POINTER), 2u32, 7u32, 1u32,
+        pack_inst_word(5u16, OP_TYPE_FUNCTION), 3u32, 1u32, 1u32, 1u32,
+        pack_inst_word(5u16, OP_FUNCTION), 1u32, 4u32, 8u32, 3u32,
+        pack_inst_word(3u16, OP_FUNCTION_PARAMETER), 2u32, 5u32,
+        pack_inst_word(3u16, OP_FUNCTION_PARAMETER), 2u32, 6u32,
+        pack_inst_word(2u16, OP_LABEL), 7u32,
+        pack_inst_word(4u16, OP_LOAD), 1u32, 8u32, 5u32,
+        pack_inst_word(4u16, OP_LOAD), 1u32, 9u32, 6u32,
+        pack_inst_word(5u16, OP_F_ADD), 1u32, 10u32, 8u32, 9u32,
+        pack_inst_word(2u16, OP_RETURN_VALUE), 10u32,
+        pack_inst_word(1u16, OP_FUNCTION_END),
+    ]
+    assert got.len() == 49u64
+    let i: u64 = 0u64
+    while i < 49u64 {
+        assert got[i] == want[i]
+        i += 1u64
+    }
+    let raw: Vec<u8> = b.finish_bytes()?
+    let rep: ValidationReport = validate_module(raw.view_of())?
+    assert rep.function_def_count == 1u32
+    assert rep.block_count == 1u32
+    assert rep.defined_id_count == 10u32
+}
+
+test "switch_cfg_local_vars_select_kill_and_constant_disasm" {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.capability(.Int64)
+    b.capability(.Float64)
+    b.memory_model(.Logical, .GLSL450)
+
+    let void_t: u32 = b.type_void()
+    let bool_t: u32 = b.type_bool()
+    let i32_t: u32 = b.type_int(32u32, 1u32)
+    let u32_t: u32 = b.type_int(32u32, 0u32)
+    let i64_t: u32 = b.type_int(64u32, 1u32)
+    let u64_t: u32 = b.type_int(64u32, 0u32)
+    let f32_t: u32 = b.type_float(32u32)
+    let f64_t: u32 = b.type_float(64u32)
+    let ptr_fn_f32: u32 = b.type_pointer(.Function, f32_t)
+    let fn_t: u32 = b.type_function(void_t, [])?
+
+    let c_true: u32 = b.constant_true(bool_t)
+    let c_false: u32 = b.constant_false(bool_t)
+    let c_neg1_i32: u32 = b.constant_i32(i32_t, -1i32)
+    let c_max_u32: u32 = b.constant_u32(u32_t, 4_294_967_295u32)
+    let c_neg1_i64: u32 = b.constant_u64(i64_t, 0xFFFF_FFFF_FFFF_FFFFu64)
+    let c_max_u64: u32 = b.constant_u64(u64_t, 0xFFFF_FFFF_FFFF_FFFFu64)
+    let c_neg2_f32: u32 = b.constant_f32(f32_t, -2.0f32)
+    let c_pi_f64: u32 = b.constant_f64(f64_t, 3.141592653589793f64)
+    let c_null_f32: u32 = b.constant_null(f32_t)
+    let _ = (c_false, c_max_u32, c_neg1_i64, c_max_u64, c_pi_f64)
+
+    let main_fn: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let _ = b.begin_block()?
+    let lv: u32 = b.local_variable(ptr_fn_f32, .Some(c_null_f32))?
+    let chosen: u32 = b.select(f32_t, c_true, c_neg2_f32, c_null_f32)?
+    b.store(lv, chosen)?
+
+    let case0_lbl: u32 = b.alloc_id()
+    let def_lbl: u32 = b.alloc_id()
+    let merge_lbl: u32 = b.alloc_id()
+    b.selection_merge(merge_lbl, SEL_CTRL_FLATTEN)?
+    b.switch_inst(c_neg1_i32, def_lbl, [0u32, case0_lbl])?
+
+    let _ = b.begin_block_with_id(case0_lbl)?
+    b.kill()?
+
+    let _ = b.begin_block_with_id(def_lbl)?
+    b.branch(merge_lbl)?
+
+    let _ = b.begin_block_with_id(merge_lbl)?
+    b.ret()?
+    b.end_function()?
+
+    b.entry_point(.Fragment, main_fn, "sw_main", [])?
+    b.execution_mode(main_fn, .OriginUpperLeft, [])?
+
+    let raw: Vec<u8> = b.finish_bytes()?
+    let rep: ValidationReport = validate_module(raw.view_of())?
+    assert rep.block_count == 4u32
+
+    let text: str = disassemble_module(raw.view_of())?
+    assert text.contains("OpSwitch")
+    assert text.contains("OpSelect")
+    assert text.contains("OpKill")
+    assert text.contains("Flatten")
+    assert text.contains("-1")
+    assert text.contains("4294967295")
+    assert text.contains("18446744073709551615")
+}

@@ -1,0 +1,2618 @@
+/// Official Khronos SPIR-V 1.0–1.6 core opcode tables (348 opcodes), O(1) zero-allocation
+/// instruction metadata lookup, and typed SPIR-V operand enums.
+namespace spirv_wire
+
+// ---------------------------------------------------------------------------
+// SPIR-V §2.4 Section Tag Constants (packed into upper 4 bits of OPCODE_FLAGS)
+// ---------------------------------------------------------------------------
+
+pub const SEC_TAG_BODY: u8 = 0u8
+pub const SEC_TAG_CAPABILITY: u8 = 1u8
+pub const SEC_TAG_EXTENSION: u8 = 2u8
+pub const SEC_TAG_EXT_INST_IMPORT: u8 = 3u8
+pub const SEC_TAG_MEMORY_MODEL: u8 = 4u8
+pub const SEC_TAG_ENTRY_POINT: u8 = 5u8
+pub const SEC_TAG_EXECUTION_MODE: u8 = 6u8
+pub const SEC_TAG_DEBUG_SOURCE: u8 = 7u8
+pub const SEC_TAG_DEBUG_NAME: u8 = 8u8
+pub const SEC_TAG_DEBUG_MODULE_PROCESSED: u8 = 9u8
+pub const SEC_TAG_ANNOTATION: u8 = 10u8
+pub const SEC_TAG_TYPE_OR_CONST: u8 = 11u8
+pub const SEC_TAG_GLOBAL_OR_LOCAL: u8 = 12u8
+pub const SEC_TAG_LOCATION_DEBUG: u8 = 13u8
+pub const SEC_TAG_FUNC_STRUCT: u8 = 14u8
+pub const SEC_TAG_NOP: u8 = 15u8
+
+pub const OP_FLAG_KNOWN: u8 = 0x01u8
+pub const OP_FLAG_HAS_RESULT_TYPE: u8 = 0x02u8
+pub const OP_FLAG_HAS_RESULT_ID: u8 = 0x04u8
+pub const OP_FLAG_IS_TERMINATOR: u8 = 0x08u8
+
+// ---------------------------------------------------------------------------
+// Named Core SPIR-V Opcode Constants (230 constants)
+// ---------------------------------------------------------------------------
+
+pub const OP_NOP: u16 = 0u16
+pub const OP_UNDEF: u16 = 1u16
+pub const OP_SOURCE_CONTINUED: u16 = 2u16
+pub const OP_SOURCE: u16 = 3u16
+pub const OP_SOURCE_EXTENSION: u16 = 4u16
+pub const OP_NAME: u16 = 5u16
+pub const OP_MEMBER_NAME: u16 = 6u16
+pub const OP_STRING: u16 = 7u16
+pub const OP_LINE: u16 = 8u16
+pub const OP_EXTENSION: u16 = 10u16
+pub const OP_EXT_INST_IMPORT: u16 = 11u16
+pub const OP_EXT_INST: u16 = 12u16
+pub const OP_MEMORY_MODEL: u16 = 14u16
+pub const OP_ENTRY_POINT: u16 = 15u16
+pub const OP_EXECUTION_MODE: u16 = 16u16
+pub const OP_CAPABILITY: u16 = 17u16
+pub const OP_TYPE_VOID: u16 = 19u16
+pub const OP_TYPE_BOOL: u16 = 20u16
+pub const OP_TYPE_INT: u16 = 21u16
+pub const OP_TYPE_FLOAT: u16 = 22u16
+pub const OP_TYPE_VECTOR: u16 = 23u16
+pub const OP_TYPE_MATRIX: u16 = 24u16
+pub const OP_TYPE_IMAGE: u16 = 25u16
+pub const OP_TYPE_SAMPLER: u16 = 26u16
+pub const OP_TYPE_SAMPLED_IMAGE: u16 = 27u16
+pub const OP_TYPE_ARRAY: u16 = 28u16
+pub const OP_TYPE_RUNTIME_ARRAY: u16 = 29u16
+pub const OP_TYPE_STRUCT: u16 = 30u16
+pub const OP_TYPE_OPAQUE: u16 = 31u16
+pub const OP_TYPE_POINTER: u16 = 32u16
+pub const OP_TYPE_FUNCTION: u16 = 33u16
+pub const OP_TYPE_FORWARD_POINTER: u16 = 39u16
+pub const OP_CONSTANT_TRUE: u16 = 41u16
+pub const OP_CONSTANT_FALSE: u16 = 42u16
+pub const OP_CONSTANT: u16 = 43u16
+pub const OP_CONSTANT_COMPOSITE: u16 = 44u16
+pub const OP_CONSTANT_SAMPLER: u16 = 45u16
+pub const OP_CONSTANT_NULL: u16 = 46u16
+pub const OP_SPEC_CONSTANT_TRUE: u16 = 48u16
+pub const OP_SPEC_CONSTANT_FALSE: u16 = 49u16
+pub const OP_SPEC_CONSTANT: u16 = 50u16
+pub const OP_SPEC_CONSTANT_COMPOSITE: u16 = 51u16
+pub const OP_SPEC_CONSTANT_OP: u16 = 52u16
+pub const OP_FUNCTION: u16 = 54u16
+pub const OP_FUNCTION_PARAMETER: u16 = 55u16
+pub const OP_FUNCTION_END: u16 = 56u16
+pub const OP_FUNCTION_CALL: u16 = 57u16
+pub const OP_VARIABLE: u16 = 59u16
+pub const OP_IMAGE_TEXEL_POINTER: u16 = 60u16
+pub const OP_LOAD: u16 = 61u16
+pub const OP_STORE: u16 = 62u16
+pub const OP_COPY_MEMORY: u16 = 63u16
+pub const OP_COPY_MEMORY_SIZED: u16 = 64u16
+pub const OP_ACCESS_CHAIN: u16 = 65u16
+pub const OP_IN_BOUNDS_ACCESS_CHAIN: u16 = 66u16
+pub const OP_PTR_ACCESS_CHAIN: u16 = 67u16
+pub const OP_ARRAY_LENGTH: u16 = 68u16
+pub const OP_IN_BOUNDS_PTR_ACCESS_CHAIN: u16 = 70u16
+pub const OP_DECORATE: u16 = 71u16
+pub const OP_MEMBER_DECORATE: u16 = 72u16
+pub const OP_DECORATION_GROUP: u16 = 73u16
+pub const OP_GROUP_DECORATE: u16 = 74u16
+pub const OP_GROUP_MEMBER_DECORATE: u16 = 75u16
+pub const OP_VECTOR_EXTRACT_DYNAMIC: u16 = 77u16
+pub const OP_VECTOR_INSERT_DYNAMIC: u16 = 78u16
+pub const OP_VECTOR_SHUFFLE: u16 = 79u16
+pub const OP_COMPOSITE_CONSTRUCT: u16 = 80u16
+pub const OP_COMPOSITE_EXTRACT: u16 = 81u16
+pub const OP_COMPOSITE_INSERT: u16 = 82u16
+pub const OP_COPY_OBJECT: u16 = 83u16
+pub const OP_TRANSPOSE: u16 = 84u16
+pub const OP_SAMPLED_IMAGE: u16 = 86u16
+pub const OP_IMAGE_SAMPLE_IMPLICIT_LOD: u16 = 87u16
+pub const OP_IMAGE_SAMPLE_EXPLICIT_LOD: u16 = 88u16
+pub const OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD: u16 = 89u16
+pub const OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD: u16 = 90u16
+pub const OP_IMAGE_SAMPLE_PROJ_IMPLICIT_LOD: u16 = 91u16
+pub const OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD: u16 = 92u16
+pub const OP_IMAGE_SAMPLE_PROJ_DREF_IMPLICIT_LOD: u16 = 93u16
+pub const OP_IMAGE_SAMPLE_PROJ_DREF_EXPLICIT_LOD: u16 = 94u16
+pub const OP_IMAGE_FETCH: u16 = 95u16
+pub const OP_IMAGE_GATHER: u16 = 96u16
+pub const OP_IMAGE_DREF_GATHER: u16 = 97u16
+pub const OP_IMAGE_READ: u16 = 98u16
+pub const OP_IMAGE_WRITE: u16 = 99u16
+pub const OP_IMAGE: u16 = 100u16
+pub const OP_IMAGE_QUERY_SIZE_LOD: u16 = 103u16
+pub const OP_IMAGE_QUERY_SIZE: u16 = 104u16
+pub const OP_IMAGE_QUERY_LOD: u16 = 105u16
+pub const OP_IMAGE_QUERY_LEVELS: u16 = 106u16
+pub const OP_IMAGE_QUERY_SAMPLES: u16 = 107u16
+pub const OP_CONVERT_F_TO_U: u16 = 109u16
+pub const OP_CONVERT_F_TO_S: u16 = 110u16
+pub const OP_CONVERT_S_TO_F: u16 = 111u16
+pub const OP_CONVERT_U_TO_F: u16 = 112u16
+pub const OP_U_CONVERT: u16 = 113u16
+pub const OP_S_CONVERT: u16 = 114u16
+pub const OP_F_CONVERT: u16 = 115u16
+pub const OP_QUANTIZE_TO_F16: u16 = 116u16
+pub const OP_CONVERT_PTR_TO_U: u16 = 117u16
+pub const OP_CONVERT_U_TO_PTR: u16 = 120u16
+pub const OP_BITCAST: u16 = 124u16
+pub const OP_S_NEGATE: u16 = 126u16
+pub const OP_F_NEGATE: u16 = 127u16
+pub const OP_I_ADD: u16 = 128u16
+pub const OP_F_ADD: u16 = 129u16
+pub const OP_I_SUB: u16 = 130u16
+pub const OP_F_SUB: u16 = 131u16
+pub const OP_I_MUL: u16 = 132u16
+pub const OP_F_MUL: u16 = 133u16
+pub const OP_U_DIV: u16 = 134u16
+pub const OP_S_DIV: u16 = 135u16
+pub const OP_F_DIV: u16 = 136u16
+pub const OP_U_MOD: u16 = 137u16
+pub const OP_S_REM: u16 = 138u16
+pub const OP_S_MOD: u16 = 139u16
+pub const OP_F_REM: u16 = 140u16
+pub const OP_F_MOD: u16 = 141u16
+pub const OP_VECTOR_TIMES_SCALAR: u16 = 142u16
+pub const OP_MATRIX_TIMES_SCALAR: u16 = 143u16
+pub const OP_VECTOR_TIMES_MATRIX: u16 = 144u16
+pub const OP_MATRIX_TIMES_VECTOR: u16 = 145u16
+pub const OP_MATRIX_TIMES_MATRIX: u16 = 146u16
+pub const OP_OUTER_PRODUCT: u16 = 147u16
+pub const OP_DOT: u16 = 148u16
+pub const OP_ANY: u16 = 154u16
+pub const OP_ALL: u16 = 155u16
+pub const OP_IS_NAN: u16 = 156u16
+pub const OP_IS_INF: u16 = 157u16
+pub const OP_LOGICAL_EQUAL: u16 = 164u16
+pub const OP_LOGICAL_NOT_EQUAL: u16 = 165u16
+pub const OP_LOGICAL_OR: u16 = 166u16
+pub const OP_LOGICAL_AND: u16 = 167u16
+pub const OP_LOGICAL_NOT: u16 = 168u16
+pub const OP_SELECT: u16 = 169u16
+pub const OP_I_EQUAL: u16 = 170u16
+pub const OP_I_NOT_EQUAL: u16 = 171u16
+pub const OP_U_GREATER_THAN: u16 = 172u16
+pub const OP_S_GREATER_THAN: u16 = 173u16
+pub const OP_U_GREATER_THAN_EQUAL: u16 = 174u16
+pub const OP_S_GREATER_THAN_EQUAL: u16 = 175u16
+pub const OP_U_LESS_THAN: u16 = 176u16
+pub const OP_S_LESS_THAN: u16 = 177u16
+pub const OP_U_LESS_THAN_EQUAL: u16 = 178u16
+pub const OP_S_LESS_THAN_EQUAL: u16 = 179u16
+pub const OP_F_ORD_EQUAL: u16 = 180u16
+pub const OP_F_UNORD_EQUAL: u16 = 181u16
+pub const OP_F_ORD_NOT_EQUAL: u16 = 182u16
+pub const OP_F_UNORD_NOT_EQUAL: u16 = 183u16
+pub const OP_F_ORD_LESS_THAN: u16 = 184u16
+pub const OP_F_UNORD_LESS_THAN: u16 = 185u16
+pub const OP_F_ORD_GREATER_THAN: u16 = 186u16
+pub const OP_F_UNORD_GREATER_THAN: u16 = 187u16
+pub const OP_F_ORD_LESS_THAN_EQUAL: u16 = 188u16
+pub const OP_F_UNORD_LESS_THAN_EQUAL: u16 = 189u16
+pub const OP_F_ORD_GREATER_THAN_EQUAL: u16 = 190u16
+pub const OP_F_UNORD_GREATER_THAN_EQUAL: u16 = 191u16
+pub const OP_SHIFT_RIGHT_LOGICAL: u16 = 194u16
+pub const OP_SHIFT_RIGHT_ARITHMETIC: u16 = 195u16
+pub const OP_SHIFT_LEFT_LOGICAL: u16 = 196u16
+pub const OP_BITWISE_OR: u16 = 197u16
+pub const OP_BITWISE_XOR: u16 = 198u16
+pub const OP_BITWISE_AND: u16 = 199u16
+pub const OP_NOT: u16 = 200u16
+pub const OP_BIT_FIELD_INSERT: u16 = 201u16
+pub const OP_BIT_FIELD_S_EXTRACT: u16 = 202u16
+pub const OP_BIT_FIELD_U_EXTRACT: u16 = 203u16
+pub const OP_BIT_REVERSE: u16 = 204u16
+pub const OP_BIT_COUNT: u16 = 205u16
+pub const OP_D_PDX: u16 = 207u16
+pub const OP_D_PDY: u16 = 208u16
+pub const OP_FWIDTH: u16 = 209u16
+pub const OP_D_PDX_FINE: u16 = 210u16
+pub const OP_D_PDY_FINE: u16 = 211u16
+pub const OP_FWIDTH_FINE: u16 = 212u16
+pub const OP_D_PDX_COARSE: u16 = 213u16
+pub const OP_D_PDY_COARSE: u16 = 214u16
+pub const OP_FWIDTH_COARSE: u16 = 215u16
+pub const OP_EMIT_VERTEX: u16 = 218u16
+pub const OP_END_PRIMITIVE: u16 = 219u16
+pub const OP_CONTROL_BARRIER: u16 = 224u16
+pub const OP_MEMORY_BARRIER: u16 = 225u16
+pub const OP_ATOMIC_LOAD: u16 = 227u16
+pub const OP_ATOMIC_STORE: u16 = 228u16
+pub const OP_ATOMIC_EXCHANGE: u16 = 229u16
+pub const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230u16
+pub const OP_ATOMIC_I_ADD: u16 = 234u16
+pub const OP_ATOMIC_I_SUB: u16 = 235u16
+pub const OP_ATOMIC_S_MIN: u16 = 236u16
+pub const OP_ATOMIC_U_MIN: u16 = 237u16
+pub const OP_ATOMIC_S_MAX: u16 = 238u16
+pub const OP_ATOMIC_U_MAX: u16 = 239u16
+pub const OP_ATOMIC_AND: u16 = 240u16
+pub const OP_ATOMIC_OR: u16 = 241u16
+pub const OP_ATOMIC_XOR: u16 = 242u16
+pub const OP_PHI: u16 = 245u16
+pub const OP_LOOP_MERGE: u16 = 246u16
+pub const OP_SELECTION_MERGE: u16 = 247u16
+pub const OP_LABEL: u16 = 248u16
+pub const OP_BRANCH: u16 = 249u16
+pub const OP_BRANCH_CONDITIONAL: u16 = 250u16
+pub const OP_SWITCH: u16 = 251u16
+pub const OP_KILL: u16 = 252u16
+pub const OP_RETURN: u16 = 253u16
+pub const OP_RETURN_VALUE: u16 = 254u16
+pub const OP_UNREACHABLE: u16 = 255u16
+pub const OP_LIFETIME_START: u16 = 256u16
+pub const OP_LIFETIME_STOP: u16 = 257u16
+pub const OP_NO_LINE: u16 = 317u16
+pub const OP_MODULE_PROCESSED: u16 = 330u16
+pub const OP_EXECUTION_MODE_ID: u16 = 331u16
+pub const OP_DECORATE_ID: u16 = 332u16
+pub const OP_GROUP_NON_UNIFORM_ELECT: u16 = 333u16
+pub const OP_GROUP_NON_UNIFORM_ALL: u16 = 334u16
+pub const OP_GROUP_NON_UNIFORM_ANY: u16 = 335u16
+pub const OP_GROUP_NON_UNIFORM_BROADCAST: u16 = 337u16
+pub const OP_GROUP_NON_UNIFORM_BROADCAST_FIRST: u16 = 338u16
+pub const OP_GROUP_NON_UNIFORM_BALLOT: u16 = 339u16
+pub const OP_GROUP_NON_UNIFORM_SHUFFLE: u16 = 345u16
+pub const OP_GROUP_NON_UNIFORM_SHUFFLE_XOR: u16 = 346u16
+pub const OP_GROUP_NON_UNIFORM_I_ADD: u16 = 349u16
+pub const OP_GROUP_NON_UNIFORM_F_ADD: u16 = 350u16
+pub const OP_COPY_LOGICAL: u16 = 400u16
+pub const OP_PTR_EQUAL: u16 = 401u16
+pub const OP_PTR_NOT_EQUAL: u16 = 402u16
+pub const OP_PTR_DIFF: u16 = 403u16
+pub const OP_TERMINATE_INVOCATION: u16 = 4416u16
+pub const OP_DEMOTE_TO_HELPER_INVOCATION: u16 = 5380u16
+pub const OP_DECORATE_STRING: u16 = 5632u16
+pub const OP_MEMBER_DECORATE_STRING: u16 = 5633u16
+
+// ---------------------------------------------------------------------------
+// O(1) Packed Metadata Table for Core SPIR-V Opcodes 0..=403
+// ---------------------------------------------------------------------------
+
+priv const OPCODE_FLAGS: [u8; 404] = [
+    0xf1u8, 0xc7u8, 0x71u8, 0x71u8, 0x71u8, 0x81u8, 0x81u8, 0x75u8, 0xd1u8, 0x00u8, 0x21u8, 0x35u8, 0x07u8, 0x00u8, 0x41u8, 0x51u8,
+    0x61u8, 0x11u8, 0x00u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8,
+    0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb5u8, 0xb1u8, 0x00u8, 0xb7u8, 0xb7u8, 0xb7u8, 0xb7u8, 0xb7u8, 0xb7u8, 0x00u8,
+    0xb7u8, 0xb7u8, 0xb7u8, 0xb7u8, 0xb7u8, 0x00u8, 0xe7u8, 0xe7u8, 0xe1u8, 0x07u8, 0x00u8, 0xc7u8, 0x07u8, 0x07u8, 0x01u8, 0x01u8,
+    0x01u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0xa1u8, 0xa1u8, 0xa5u8, 0xa1u8, 0xa1u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x01u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x00u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x00u8, 0x01u8, 0x01u8, 0x01u8, 0x01u8, 0x00u8, 0x00u8,
+    0x01u8, 0x01u8, 0x00u8, 0x07u8, 0x01u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x00u8, 0x00u8, 0x07u8, 0x01u8, 0x01u8, 0xe5u8, 0x09u8, 0x09u8, 0x09u8, 0x09u8, 0x09u8, 0x09u8, 0x09u8,
+    0x01u8, 0x01u8, 0x00u8, 0x07u8, 0x01u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x00u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x01u8, 0x01u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x01u8,
+    0x01u8, 0x00u8, 0x00u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x01u8, 0x01u8, 0x07u8, 0x07u8, 0x01u8, 0x01u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0xd1u8, 0x07u8, 0x01u8,
+    0x07u8, 0x07u8, 0xb5u8, 0xb7u8, 0x07u8, 0x07u8, 0x07u8, 0xb5u8, 0x07u8, 0x01u8, 0x91u8, 0x61u8, 0xa1u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x07u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x07u8, 0x07u8, 0x07u8, 0x07u8,
+]
+
+/// Decoded zero-allocation metadata for a SPIR-V opcode.
+@derive(Copy, Eq, Show)
+pub struct OpcodeInfo {
+    pub opcode: u16
+    pub known: bool
+    pub has_result_type: bool
+    pub has_result_id: bool
+    pub is_terminator: bool
+    pub section_tag: u8
+}
+
+/// Look up the packed metadata byte for a SPIR-V opcode in O(1) with zero heap allocation.
+@inline(always)
+pub fn opcode_flags_raw(opcode: u16) -> u8 {
+    if opcode < 404u16 {
+        OPCODE_FLAGS[opcode.to_u64()]
+    } else if opcode == OP_TERMINATE_INVOCATION {
+        OP_FLAG_KNOWN | OP_FLAG_IS_TERMINATOR | (SEC_TAG_BODY << 4u8)
+    } else if opcode == OP_DEMOTE_TO_HELPER_INVOCATION {
+        OP_FLAG_KNOWN | (SEC_TAG_BODY << 4u8)
+    } else if opcode == OP_DECORATE_STRING || opcode == OP_MEMBER_DECORATE_STRING {
+        OP_FLAG_KNOWN | (SEC_TAG_ANNOTATION << 4u8)
+    } else {
+        0u8
+    }
+}
+
+/// Look up structured `OpcodeInfo` for any SPIR-V opcode in O(1) with zero allocation.
+@inline(always)
+pub fn lookup_opcode_info(opcode: u16) -> OpcodeInfo {
+    let f: u8 = opcode_flags_raw(opcode)
+    OpcodeInfo {
+        opcode: opcode,
+        known: (f & OP_FLAG_KNOWN) != 0u8,
+        has_result_type: (f & OP_FLAG_HAS_RESULT_TYPE) != 0u8,
+        has_result_id: (f & OP_FLAG_HAS_RESULT_ID) != 0u8,
+        is_terminator: (f & OP_FLAG_IS_TERMINATOR) != 0u8,
+        section_tag: f >> 4u8,
+    }
+}
+
+/// True if `opcode` is a basic-block terminator instruction.
+@inline(always)
+pub fn is_block_terminator(opcode: u16) -> bool {
+    (opcode_flags_raw(opcode) & OP_FLAG_IS_TERMINATOR) != 0u8
+}
+
+/// True if `opcode` defines a SPIR-V type (e.g. `OpTypeFloat`, `OpTypeStruct`).
+@inline(always)
+pub fn is_type_opcode(opcode: u16) -> bool {
+    (opcode >= 19u16 && opcode <= 39u16) || opcode == 322u16 || opcode == 327u16
+}
+
+/// True if `opcode` defines a SPIR-V constant or specialization constant.
+@inline(always)
+pub fn is_constant_opcode(opcode: u16) -> bool {
+    (opcode >= 41u16 && opcode <= 46u16) || (opcode >= 48u16 && opcode <= 52u16) || opcode == 323u16
+}
+
+/// True if `opcode` is an annotation instruction (`OpDecorate*`, `Op*Decorate*`).
+@inline(always)
+pub fn is_annotation_opcode(opcode: u16) -> bool {
+    (opcode_flags_raw(opcode) >> 4u8) == SEC_TAG_ANNOTATION
+}
+
+/// Official Khronos mnemonic (`"OpNop"`, `"OpTypeFloat"`, `"OpFAdd"`, ...) for all 348
+/// covered SPIR-V 1.0–1.6 core opcodes, or `"OpUnknown"` if unrecognized.
+pub fn opcode_name(opcode: u16) -> str {
+    match opcode {
+        0u16 => "OpNop",
+        1u16 => "OpUndef",
+        2u16 => "OpSourceContinued",
+        3u16 => "OpSource",
+        4u16 => "OpSourceExtension",
+        5u16 => "OpName",
+        6u16 => "OpMemberName",
+        7u16 => "OpString",
+        8u16 => "OpLine",
+        10u16 => "OpExtension",
+        11u16 => "OpExtInstImport",
+        12u16 => "OpExtInst",
+        14u16 => "OpMemoryModel",
+        15u16 => "OpEntryPoint",
+        16u16 => "OpExecutionMode",
+        17u16 => "OpCapability",
+        19u16 => "OpTypeVoid",
+        20u16 => "OpTypeBool",
+        21u16 => "OpTypeInt",
+        22u16 => "OpTypeFloat",
+        23u16 => "OpTypeVector",
+        24u16 => "OpTypeMatrix",
+        25u16 => "OpTypeImage",
+        26u16 => "OpTypeSampler",
+        27u16 => "OpTypeSampledImage",
+        28u16 => "OpTypeArray",
+        29u16 => "OpTypeRuntimeArray",
+        30u16 => "OpTypeStruct",
+        31u16 => "OpTypeOpaque",
+        32u16 => "OpTypePointer",
+        33u16 => "OpTypeFunction",
+        34u16 => "OpTypeEvent",
+        35u16 => "OpTypeDeviceEvent",
+        36u16 => "OpTypeReserveId",
+        37u16 => "OpTypeQueue",
+        38u16 => "OpTypePipe",
+        39u16 => "OpTypeForwardPointer",
+        41u16 => "OpConstantTrue",
+        42u16 => "OpConstantFalse",
+        43u16 => "OpConstant",
+        44u16 => "OpConstantComposite",
+        45u16 => "OpConstantSampler",
+        46u16 => "OpConstantNull",
+        48u16 => "OpSpecConstantTrue",
+        49u16 => "OpSpecConstantFalse",
+        50u16 => "OpSpecConstant",
+        51u16 => "OpSpecConstantComposite",
+        52u16 => "OpSpecConstantOp",
+        54u16 => "OpFunction",
+        55u16 => "OpFunctionParameter",
+        56u16 => "OpFunctionEnd",
+        57u16 => "OpFunctionCall",
+        59u16 => "OpVariable",
+        60u16 => "OpImageTexelPointer",
+        61u16 => "OpLoad",
+        62u16 => "OpStore",
+        63u16 => "OpCopyMemory",
+        64u16 => "OpCopyMemorySized",
+        65u16 => "OpAccessChain",
+        66u16 => "OpInBoundsAccessChain",
+        67u16 => "OpPtrAccessChain",
+        68u16 => "OpArrayLength",
+        69u16 => "OpGenericPtrMemSemantics",
+        70u16 => "OpInBoundsPtrAccessChain",
+        71u16 => "OpDecorate",
+        72u16 => "OpMemberDecorate",
+        73u16 => "OpDecorationGroup",
+        74u16 => "OpGroupDecorate",
+        75u16 => "OpGroupMemberDecorate",
+        77u16 => "OpVectorExtractDynamic",
+        78u16 => "OpVectorInsertDynamic",
+        79u16 => "OpVectorShuffle",
+        80u16 => "OpCompositeConstruct",
+        81u16 => "OpCompositeExtract",
+        82u16 => "OpCompositeInsert",
+        83u16 => "OpCopyObject",
+        84u16 => "OpTranspose",
+        86u16 => "OpSampledImage",
+        87u16 => "OpImageSampleImplicitLod",
+        88u16 => "OpImageSampleExplicitLod",
+        89u16 => "OpImageSampleDrefImplicitLod",
+        90u16 => "OpImageSampleDrefExplicitLod",
+        91u16 => "OpImageSampleProjImplicitLod",
+        92u16 => "OpImageSampleProjExplicitLod",
+        93u16 => "OpImageSampleProjDrefImplicitLod",
+        94u16 => "OpImageSampleProjDrefExplicitLod",
+        95u16 => "OpImageFetch",
+        96u16 => "OpImageGather",
+        97u16 => "OpImageDrefGather",
+        98u16 => "OpImageRead",
+        99u16 => "OpImageWrite",
+        100u16 => "OpImage",
+        101u16 => "OpImageQueryFormat",
+        102u16 => "OpImageQueryOrder",
+        103u16 => "OpImageQuerySizeLod",
+        104u16 => "OpImageQuerySize",
+        105u16 => "OpImageQueryLod",
+        106u16 => "OpImageQueryLevels",
+        107u16 => "OpImageQuerySamples",
+        109u16 => "OpConvertFToU",
+        110u16 => "OpConvertFToS",
+        111u16 => "OpConvertSToF",
+        112u16 => "OpConvertUToF",
+        113u16 => "OpUConvert",
+        114u16 => "OpSConvert",
+        115u16 => "OpFConvert",
+        116u16 => "OpQuantizeToF16",
+        117u16 => "OpConvertPtrToU",
+        118u16 => "OpSatConvertSToU",
+        119u16 => "OpSatConvertUToS",
+        120u16 => "OpConvertUToPtr",
+        121u16 => "OpPtrCastToGeneric",
+        122u16 => "OpGenericCastToPtr",
+        123u16 => "OpGenericCastToPtrExplicit",
+        124u16 => "OpBitcast",
+        126u16 => "OpSNegate",
+        127u16 => "OpFNegate",
+        128u16 => "OpIAdd",
+        129u16 => "OpFAdd",
+        130u16 => "OpISub",
+        131u16 => "OpFSub",
+        132u16 => "OpIMul",
+        133u16 => "OpFMul",
+        134u16 => "OpUDiv",
+        135u16 => "OpSDiv",
+        136u16 => "OpFDiv",
+        137u16 => "OpUMod",
+        138u16 => "OpSRem",
+        139u16 => "OpSMod",
+        140u16 => "OpFRem",
+        141u16 => "OpFMod",
+        142u16 => "OpVectorTimesScalar",
+        143u16 => "OpMatrixTimesScalar",
+        144u16 => "OpVectorTimesMatrix",
+        145u16 => "OpMatrixTimesVector",
+        146u16 => "OpMatrixTimesMatrix",
+        147u16 => "OpOuterProduct",
+        148u16 => "OpDot",
+        149u16 => "OpIAddCarry",
+        150u16 => "OpISubBorrow",
+        151u16 => "OpUMulExtended",
+        152u16 => "OpSMulExtended",
+        154u16 => "OpAny",
+        155u16 => "OpAll",
+        156u16 => "OpIsNan",
+        157u16 => "OpIsInf",
+        158u16 => "OpIsFinite",
+        159u16 => "OpIsNormal",
+        160u16 => "OpSignBitSet",
+        161u16 => "OpLessOrGreater",
+        162u16 => "OpOrdered",
+        163u16 => "OpUnordered",
+        164u16 => "OpLogicalEqual",
+        165u16 => "OpLogicalNotEqual",
+        166u16 => "OpLogicalOr",
+        167u16 => "OpLogicalAnd",
+        168u16 => "OpLogicalNot",
+        169u16 => "OpSelect",
+        170u16 => "OpIEqual",
+        171u16 => "OpINotEqual",
+        172u16 => "OpUGreaterThan",
+        173u16 => "OpSGreaterThan",
+        174u16 => "OpUGreaterThanEqual",
+        175u16 => "OpSGreaterThanEqual",
+        176u16 => "OpULessThan",
+        177u16 => "OpSLessThan",
+        178u16 => "OpULessThanEqual",
+        179u16 => "OpSLessThanEqual",
+        180u16 => "OpFOrdEqual",
+        181u16 => "OpFUnordEqual",
+        182u16 => "OpFOrdNotEqual",
+        183u16 => "OpFUnordNotEqual",
+        184u16 => "OpFOrdLessThan",
+        185u16 => "OpFUnordLessThan",
+        186u16 => "OpFOrdGreaterThan",
+        187u16 => "OpFUnordGreaterThan",
+        188u16 => "OpFOrdLessThanEqual",
+        189u16 => "OpFUnordLessThanEqual",
+        190u16 => "OpFOrdGreaterThanEqual",
+        191u16 => "OpFUnordGreaterThanEqual",
+        194u16 => "OpShiftRightLogical",
+        195u16 => "OpShiftRightArithmetic",
+        196u16 => "OpShiftLeftLogical",
+        197u16 => "OpBitwiseOr",
+        198u16 => "OpBitwiseXor",
+        199u16 => "OpBitwiseAnd",
+        200u16 => "OpNot",
+        201u16 => "OpBitFieldInsert",
+        202u16 => "OpBitFieldSExtract",
+        203u16 => "OpBitFieldUExtract",
+        204u16 => "OpBitReverse",
+        205u16 => "OpBitCount",
+        207u16 => "OpDPdx",
+        208u16 => "OpDPdy",
+        209u16 => "OpFwidth",
+        210u16 => "OpDPdxFine",
+        211u16 => "OpDPdyFine",
+        212u16 => "OpFwidthFine",
+        213u16 => "OpDPdxCoarse",
+        214u16 => "OpDPdyCoarse",
+        215u16 => "OpFwidthCoarse",
+        218u16 => "OpEmitVertex",
+        219u16 => "OpEndPrimitive",
+        220u16 => "OpEmitStreamVertex",
+        221u16 => "OpEndStreamPrimitive",
+        224u16 => "OpControlBarrier",
+        225u16 => "OpMemoryBarrier",
+        227u16 => "OpAtomicLoad",
+        228u16 => "OpAtomicStore",
+        229u16 => "OpAtomicExchange",
+        230u16 => "OpAtomicCompareExchange",
+        231u16 => "OpAtomicCompareExchangeWeak",
+        232u16 => "OpAtomicIIncrement",
+        233u16 => "OpAtomicIDecrement",
+        234u16 => "OpAtomicIAdd",
+        235u16 => "OpAtomicISub",
+        236u16 => "OpAtomicSMin",
+        237u16 => "OpAtomicUMin",
+        238u16 => "OpAtomicSMax",
+        239u16 => "OpAtomicUMax",
+        240u16 => "OpAtomicAnd",
+        241u16 => "OpAtomicOr",
+        242u16 => "OpAtomicXor",
+        245u16 => "OpPhi",
+        246u16 => "OpLoopMerge",
+        247u16 => "OpSelectionMerge",
+        248u16 => "OpLabel",
+        249u16 => "OpBranch",
+        250u16 => "OpBranchConditional",
+        251u16 => "OpSwitch",
+        252u16 => "OpKill",
+        253u16 => "OpReturn",
+        254u16 => "OpReturnValue",
+        255u16 => "OpUnreachable",
+        256u16 => "OpLifetimeStart",
+        257u16 => "OpLifetimeStop",
+        259u16 => "OpGroupAsyncCopy",
+        260u16 => "OpGroupWaitEvents",
+        261u16 => "OpGroupAll",
+        262u16 => "OpGroupAny",
+        263u16 => "OpGroupBroadcast",
+        264u16 => "OpGroupIAdd",
+        265u16 => "OpGroupFAdd",
+        266u16 => "OpGroupFMin",
+        267u16 => "OpGroupUMin",
+        268u16 => "OpGroupSMin",
+        269u16 => "OpGroupFMax",
+        270u16 => "OpGroupUMax",
+        271u16 => "OpGroupSMax",
+        274u16 => "OpReadPipe",
+        275u16 => "OpWritePipe",
+        276u16 => "OpReservedReadPipe",
+        277u16 => "OpReservedWritePipe",
+        278u16 => "OpReserveReadPipePackets",
+        279u16 => "OpReserveWritePipePackets",
+        280u16 => "OpCommitReadPipe",
+        281u16 => "OpCommitWritePipe",
+        282u16 => "OpIsValidReserveId",
+        283u16 => "OpGetNumPipePackets",
+        284u16 => "OpGetMaxPipePackets",
+        285u16 => "OpGroupReserveReadPipePackets",
+        286u16 => "OpGroupReserveWritePipePackets",
+        287u16 => "OpGroupCommitReadPipe",
+        288u16 => "OpGroupCommitWritePipe",
+        291u16 => "OpEnqueueMarker",
+        292u16 => "OpEnqueueKernel",
+        293u16 => "OpGetKernelNDrangeSubGroupCount",
+        294u16 => "OpGetKernelNDrangeMaxSubGroupSize",
+        295u16 => "OpGetKernelWorkGroupSize",
+        296u16 => "OpGetKernelPreferredWorkGroupSizeMultiple",
+        297u16 => "OpRetainEvent",
+        298u16 => "OpReleaseEvent",
+        299u16 => "OpCreateUserEvent",
+        300u16 => "OpIsValidEvent",
+        301u16 => "OpSetUserEventStatus",
+        302u16 => "OpCaptureEventProfilingInfo",
+        303u16 => "OpGetDefaultQueue",
+        304u16 => "OpBuildNDRange",
+        305u16 => "OpImageSparseSampleImplicitLod",
+        306u16 => "OpImageSparseSampleExplicitLod",
+        307u16 => "OpImageSparseSampleDrefImplicitLod",
+        308u16 => "OpImageSparseSampleDrefExplicitLod",
+        309u16 => "OpImageSparseSampleProjImplicitLod",
+        310u16 => "OpImageSparseSampleProjExplicitLod",
+        311u16 => "OpImageSparseSampleProjDrefImplicitLod",
+        312u16 => "OpImageSparseSampleProjDrefExplicitLod",
+        313u16 => "OpImageSparseFetch",
+        314u16 => "OpImageSparseGather",
+        315u16 => "OpImageSparseDrefGather",
+        316u16 => "OpImageSparseTexelsResident",
+        317u16 => "OpNoLine",
+        318u16 => "OpAtomicFlagTestAndSet",
+        319u16 => "OpAtomicFlagClear",
+        320u16 => "OpImageSparseRead",
+        321u16 => "OpSizeOf",
+        322u16 => "OpTypePipeStorage",
+        323u16 => "OpConstantPipeStorage",
+        324u16 => "OpCreatePipeFromPipeStorage",
+        325u16 => "OpGetKernelLocalSizeForSubgroupCount",
+        326u16 => "OpGetKernelMaxNumSubgroups",
+        327u16 => "OpTypeNamedBarrier",
+        328u16 => "OpNamedBarrierInitialize",
+        329u16 => "OpMemoryNamedBarrier",
+        330u16 => "OpModuleProcessed",
+        331u16 => "OpExecutionModeId",
+        332u16 => "OpDecorateId",
+        333u16 => "OpGroupNonUniformElect",
+        334u16 => "OpGroupNonUniformAll",
+        335u16 => "OpGroupNonUniformAny",
+        336u16 => "OpGroupNonUniformAllEqual",
+        337u16 => "OpGroupNonUniformBroadcast",
+        338u16 => "OpGroupNonUniformBroadcastFirst",
+        339u16 => "OpGroupNonUniformBallot",
+        340u16 => "OpGroupNonUniformInverseBallot",
+        341u16 => "OpGroupNonUniformBallotBitExtract",
+        342u16 => "OpGroupNonUniformBallotBitCount",
+        343u16 => "OpGroupNonUniformBallotFindLSB",
+        344u16 => "OpGroupNonUniformBallotFindMSB",
+        345u16 => "OpGroupNonUniformShuffle",
+        346u16 => "OpGroupNonUniformShuffleXor",
+        347u16 => "OpGroupNonUniformShuffleUp",
+        348u16 => "OpGroupNonUniformShuffleDown",
+        349u16 => "OpGroupNonUniformIAdd",
+        350u16 => "OpGroupNonUniformFAdd",
+        351u16 => "OpGroupNonUniformIMul",
+        352u16 => "OpGroupNonUniformFMul",
+        353u16 => "OpGroupNonUniformSMin",
+        354u16 => "OpGroupNonUniformUMin",
+        355u16 => "OpGroupNonUniformFMin",
+        356u16 => "OpGroupNonUniformSMax",
+        357u16 => "OpGroupNonUniformUMax",
+        358u16 => "OpGroupNonUniformFMax",
+        359u16 => "OpGroupNonUniformBitwiseAnd",
+        360u16 => "OpGroupNonUniformBitwiseOr",
+        361u16 => "OpGroupNonUniformBitwiseXor",
+        362u16 => "OpGroupNonUniformLogicalAnd",
+        363u16 => "OpGroupNonUniformLogicalOr",
+        364u16 => "OpGroupNonUniformLogicalXor",
+        365u16 => "OpGroupNonUniformQuadBroadcast",
+        366u16 => "OpGroupNonUniformQuadSwap",
+        400u16 => "OpCopyLogical",
+        401u16 => "OpPtrEqual",
+        402u16 => "OpPtrNotEqual",
+        403u16 => "OpPtrDiff",
+        4416u16 => "OpTerminateInvocation",
+        5380u16 => "OpDemoteToHelperInvocation",
+        5632u16 => "OpDecorateString",
+        5633u16 => "OpMemberDecorateString",
+        _ => "OpUnknown",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GLSL.std.450 Extended Instruction Names
+// ---------------------------------------------------------------------------
+
+pub const GLSL_STD_450_ROUND: u32 = 1u32
+pub const GLSL_STD_450_FABS: u32 = 4u32
+pub const GLSL_STD_450_FLOOR: u32 = 8u32
+pub const GLSL_STD_450_CEIL: u32 = 9u32
+pub const GLSL_STD_450_FRACT: u32 = 10u32
+pub const GLSL_STD_450_SIN: u32 = 13u32
+pub const GLSL_STD_450_COS: u32 = 14u32
+pub const GLSL_STD_450_TAN: u32 = 15u32
+pub const GLSL_STD_450_POW: u32 = 26u32
+pub const GLSL_STD_450_EXP: u32 = 27u32
+pub const GLSL_STD_450_LOG: u32 = 28u32
+pub const GLSL_STD_450_EXP2: u32 = 29u32
+pub const GLSL_STD_450_LOG2: u32 = 30u32
+pub const GLSL_STD_450_SQRT: u32 = 31u32
+pub const GLSL_STD_450_INVERSE_SQRT: u32 = 32u32
+pub const GLSL_STD_450_FMIN: u32 = 37u32
+pub const GLSL_STD_450_FMAX: u32 = 40u32
+pub const GLSL_STD_450_FCLAMP: u32 = 43u32
+pub const GLSL_STD_450_FMIX: u32 = 46u32
+pub const GLSL_STD_450_STEP: u32 = 48u32
+pub const GLSL_STD_450_SMOOTH_STEP: u32 = 49u32
+pub const GLSL_STD_450_FMA: u32 = 50u32
+pub const GLSL_STD_450_LENGTH: u32 = 66u32
+pub const GLSL_STD_450_DISTANCE: u32 = 67u32
+pub const GLSL_STD_450_CROSS: u32 = 68u32
+pub const GLSL_STD_450_NORMALIZE: u32 = 69u32
+pub const GLSL_STD_450_FACE_FORWARD: u32 = 70u32
+pub const GLSL_STD_450_REFLECT: u32 = 71u32
+pub const GLSL_STD_450_REFRACT: u32 = 72u32
+
+/// Symbolic name for a `GLSL.std.450` extended instruction number (1..=81).
+pub fn glsl_std_450_name(ext_op: u32) -> str {
+    match ext_op {
+        1u32 => "Round",
+        2u32 => "RoundEven",
+        3u32 => "Trunc",
+        4u32 => "FAbs",
+        5u32 => "SAbs",
+        6u32 => "FSign",
+        7u32 => "SSign",
+        8u32 => "Floor",
+        9u32 => "Ceil",
+        10u32 => "Fract",
+        11u32 => "Radians",
+        12u32 => "Degrees",
+        13u32 => "Sin",
+        14u32 => "Cos",
+        15u32 => "Tan",
+        16u32 => "Asin",
+        17u32 => "Acos",
+        18u32 => "Atan",
+        19u32 => "Sinh",
+        20u32 => "Cosh",
+        21u32 => "Tanh",
+        22u32 => "Asinh",
+        23u32 => "Acosh",
+        24u32 => "Atanh",
+        25u32 => "Atan2",
+        26u32 => "Pow",
+        27u32 => "Exp",
+        28u32 => "Log",
+        29u32 => "Exp2",
+        30u32 => "Log2",
+        31u32 => "Sqrt",
+        32u32 => "InverseSqrt",
+        33u32 => "Determinant",
+        34u32 => "MatrixInverse",
+        35u32 => "Modf",
+        36u32 => "ModfStruct",
+        37u32 => "FMin",
+        38u32 => "UMin",
+        39u32 => "SMin",
+        40u32 => "FMax",
+        41u32 => "UMax",
+        42u32 => "SMax",
+        43u32 => "FClamp",
+        44u32 => "UClamp",
+        45u32 => "SClamp",
+        46u32 => "FMix",
+        47u32 => "IMix",
+        48u32 => "Step",
+        49u32 => "SmoothStep",
+        50u32 => "Fma",
+        51u32 => "Frexp",
+        52u32 => "FrexpStruct",
+        53u32 => "Ldexp",
+        54u32 => "PackSnorm4x8",
+        55u32 => "PackUnorm4x8",
+        56u32 => "PackSnorm2x16",
+        57u32 => "PackUnorm2x16",
+        58u32 => "PackHalf2x16",
+        59u32 => "PackDouble2x32",
+        60u32 => "UnpackSnorm2x16",
+        61u32 => "UnpackUnorm2x16",
+        62u32 => "UnpackHalf2x16",
+        63u32 => "UnpackSnorm4x8",
+        64u32 => "UnpackUnorm4x8",
+        65u32 => "UnpackDouble2x32",
+        66u32 => "Length",
+        67u32 => "Distance",
+        68u32 => "Cross",
+        69u32 => "Normalize",
+        70u32 => "FaceForward",
+        71u32 => "Reflect",
+        72u32 => "Refract",
+        73u32 => "FindILsb",
+        74u32 => "FindSMsb",
+        75u32 => "FindUMsb",
+        76u32 => "InterpolateAtCentroid",
+        77u32 => "InterpolateAtSample",
+        78u32 => "InterpolateAtOffset",
+        79u32 => "NMin",
+        80u32 => "NMax",
+        81u32 => "NClamp",
+        _ => "UnknownExtInst",
+    }
+}
+
+/// SPIR-V SourceLanguage operand.
+@derive(Copy, Eq, Show)
+pub enum SourceLanguage {
+    Unknown
+    ESSL
+    GLSL
+    OpenCL_C
+    OpenCL_CPP
+    HLSL
+    CPP_for_OpenCL
+    SYCL
+    HERO_C
+    NZSL
+    WGSL
+    Slang
+    Zig
+    Rust
+}
+
+pub fn SourceLanguage.from_u32(raw: u32) -> Option<SourceLanguage> {
+    match raw {
+        0u32 => .Some(.Unknown),
+        1u32 => .Some(.ESSL),
+        2u32 => .Some(.GLSL),
+        3u32 => .Some(.OpenCL_C),
+        4u32 => .Some(.OpenCL_CPP),
+        5u32 => .Some(.HLSL),
+        6u32 => .Some(.CPP_for_OpenCL),
+        7u32 => .Some(.SYCL),
+        8u32 => .Some(.HERO_C),
+        9u32 => .Some(.NZSL),
+        10u32 => .Some(.WGSL),
+        11u32 => .Some(.Slang),
+        12u32 => .Some(.Zig),
+        13u32 => .Some(.Rust),
+        _ => .None,
+    }
+}
+
+pub fn SourceLanguage.decode(raw: u32) -> SourceLanguage fails { SpirvError } {
+    if SourceLanguage.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_SOURCE_LANGUAGE, raw: raw }
+    }
+}
+
+pub fn SourceLanguage.to_u32(v: SourceLanguage) -> u32 {
+    match v {
+        .Unknown => 0u32,
+        .ESSL => 1u32,
+        .GLSL => 2u32,
+        .OpenCL_C => 3u32,
+        .OpenCL_CPP => 4u32,
+        .HLSL => 5u32,
+        .CPP_for_OpenCL => 6u32,
+        .SYCL => 7u32,
+        .HERO_C => 8u32,
+        .NZSL => 9u32,
+        .WGSL => 10u32,
+        .Slang => 11u32,
+        .Zig => 12u32,
+        .Rust => 13u32,
+    }
+}
+
+pub fn SourceLanguage.name(v: SourceLanguage) -> str {
+    match v {
+        .Unknown => "Unknown",
+        .ESSL => "ESSL",
+        .GLSL => "GLSL",
+        .OpenCL_C => "OpenCL_C",
+        .OpenCL_CPP => "OpenCL_CPP",
+        .HLSL => "HLSL",
+        .CPP_for_OpenCL => "CPP_for_OpenCL",
+        .SYCL => "SYCL",
+        .HERO_C => "HERO_C",
+        .NZSL => "NZSL",
+        .WGSL => "WGSL",
+        .Slang => "Slang",
+        .Zig => "Zig",
+        .Rust => "Rust",
+    }
+}
+
+/// SPIR-V ExecutionModel operand (shader stages & kernels).
+@derive(Copy, Eq, Show)
+pub enum ExecutionModel {
+    Vertex
+    TessellationControl
+    TessellationEvaluation
+    Geometry
+    Fragment
+    GLCompute
+    Kernel
+    TaskNV
+    MeshNV
+    RayGenerationKHR
+    IntersectionKHR
+    AnyHitKHR
+    ClosestHitKHR
+    MissKHR
+    CallableKHR
+    TaskEXT
+    MeshEXT
+}
+
+pub fn ExecutionModel.from_u32(raw: u32) -> Option<ExecutionModel> {
+    match raw {
+        0u32 => .Some(.Vertex),
+        1u32 => .Some(.TessellationControl),
+        2u32 => .Some(.TessellationEvaluation),
+        3u32 => .Some(.Geometry),
+        4u32 => .Some(.Fragment),
+        5u32 => .Some(.GLCompute),
+        6u32 => .Some(.Kernel),
+        5267u32 => .Some(.TaskNV),
+        5268u32 => .Some(.MeshNV),
+        5313u32 => .Some(.RayGenerationKHR),
+        5314u32 => .Some(.IntersectionKHR),
+        5315u32 => .Some(.AnyHitKHR),
+        5316u32 => .Some(.ClosestHitKHR),
+        5317u32 => .Some(.MissKHR),
+        5318u32 => .Some(.CallableKHR),
+        5364u32 => .Some(.TaskEXT),
+        5365u32 => .Some(.MeshEXT),
+        _ => .None,
+    }
+}
+
+pub fn ExecutionModel.decode(raw: u32) -> ExecutionModel fails { SpirvError } {
+    if ExecutionModel.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_EXECUTION_MODEL, raw: raw }
+    }
+}
+
+pub fn ExecutionModel.to_u32(v: ExecutionModel) -> u32 {
+    match v {
+        .Vertex => 0u32,
+        .TessellationControl => 1u32,
+        .TessellationEvaluation => 2u32,
+        .Geometry => 3u32,
+        .Fragment => 4u32,
+        .GLCompute => 5u32,
+        .Kernel => 6u32,
+        .TaskNV => 5267u32,
+        .MeshNV => 5268u32,
+        .RayGenerationKHR => 5313u32,
+        .IntersectionKHR => 5314u32,
+        .AnyHitKHR => 5315u32,
+        .ClosestHitKHR => 5316u32,
+        .MissKHR => 5317u32,
+        .CallableKHR => 5318u32,
+        .TaskEXT => 5364u32,
+        .MeshEXT => 5365u32,
+    }
+}
+
+pub fn ExecutionModel.name(v: ExecutionModel) -> str {
+    match v {
+        .Vertex => "Vertex",
+        .TessellationControl => "TessellationControl",
+        .TessellationEvaluation => "TessellationEvaluation",
+        .Geometry => "Geometry",
+        .Fragment => "Fragment",
+        .GLCompute => "GLCompute",
+        .Kernel => "Kernel",
+        .TaskNV => "TaskNV",
+        .MeshNV => "MeshNV",
+        .RayGenerationKHR => "RayGenerationKHR",
+        .IntersectionKHR => "IntersectionKHR",
+        .AnyHitKHR => "AnyHitKHR",
+        .ClosestHitKHR => "ClosestHitKHR",
+        .MissKHR => "MissKHR",
+        .CallableKHR => "CallableKHR",
+        .TaskEXT => "TaskEXT",
+        .MeshEXT => "MeshEXT",
+    }
+}
+
+/// SPIR-V AddressingModel operand.
+@derive(Copy, Eq, Show)
+pub enum AddressingModel {
+    Logical
+    Physical32
+    Physical64
+    PhysicalStorageBuffer64
+}
+
+pub fn AddressingModel.from_u32(raw: u32) -> Option<AddressingModel> {
+    match raw {
+        0u32 => .Some(.Logical),
+        1u32 => .Some(.Physical32),
+        2u32 => .Some(.Physical64),
+        5348u32 => .Some(.PhysicalStorageBuffer64),
+        _ => .None,
+    }
+}
+
+pub fn AddressingModel.decode(raw: u32) -> AddressingModel fails { SpirvError } {
+    if AddressingModel.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_ADDRESSING_MODEL, raw: raw }
+    }
+}
+
+pub fn AddressingModel.to_u32(v: AddressingModel) -> u32 {
+    match v {
+        .Logical => 0u32,
+        .Physical32 => 1u32,
+        .Physical64 => 2u32,
+        .PhysicalStorageBuffer64 => 5348u32,
+    }
+}
+
+pub fn AddressingModel.name(v: AddressingModel) -> str {
+    match v {
+        .Logical => "Logical",
+        .Physical32 => "Physical32",
+        .Physical64 => "Physical64",
+        .PhysicalStorageBuffer64 => "PhysicalStorageBuffer64",
+    }
+}
+
+/// SPIR-V MemoryModel operand.
+@derive(Copy, Eq, Show)
+pub enum MemoryModel {
+    Simple
+    GLSL450
+    OpenCL
+    Vulkan
+}
+
+pub fn MemoryModel.from_u32(raw: u32) -> Option<MemoryModel> {
+    match raw {
+        0u32 => .Some(.Simple),
+        1u32 => .Some(.GLSL450),
+        2u32 => .Some(.OpenCL),
+        3u32 => .Some(.Vulkan),
+        _ => .None,
+    }
+}
+
+pub fn MemoryModel.decode(raw: u32) -> MemoryModel fails { SpirvError } {
+    if MemoryModel.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_MEMORY_MODEL, raw: raw }
+    }
+}
+
+pub fn MemoryModel.to_u32(v: MemoryModel) -> u32 {
+    match v {
+        .Simple => 0u32,
+        .GLSL450 => 1u32,
+        .OpenCL => 2u32,
+        .Vulkan => 3u32,
+    }
+}
+
+pub fn MemoryModel.name(v: MemoryModel) -> str {
+    match v {
+        .Simple => "Simple",
+        .GLSL450 => "GLSL450",
+        .OpenCL => "OpenCL",
+        .Vulkan => "Vulkan",
+    }
+}
+
+/// SPIR-V ExecutionMode operand (core & standard shader execution modes).
+@derive(Copy, Eq, Show)
+pub enum ExecutionMode {
+    Invocations
+    SpacingEqual
+    SpacingFractionalEven
+    SpacingFractionalOdd
+    VertexOrderCw
+    VertexOrderCcw
+    PixelCenterInteger
+    OriginUpperLeft
+    OriginLowerLeft
+    EarlyFragmentTests
+    PointMode
+    Xfb
+    DepthReplacing
+    DepthGreater
+    DepthLess
+    DepthUnchanged
+    LocalSize
+    LocalSizeHint
+    InputPoints
+    InputLines
+    InputLinesAdjacency
+    Triangles
+    InputTrianglesAdjacency
+    Quads
+    Isolines
+    OutputVertices
+    OutputPoints
+    OutputLineStrip
+    OutputTriangleStrip
+    VecTypeHint
+    ContractionOff
+    Initializer
+    Finalizer
+    SubgroupSize
+    SubgroupsPerWorkgroup
+    SubgroupsPerWorkgroupId
+    LocalSizeId
+    LocalSizeHintId
+    SubgroupUniformControlFlowKHR
+    PostDepthCoverage
+    DenormPreserve
+    DenormFlushToZero
+    SignedZeroInfNanPreserve
+    RoundingModeRTE
+    RoundingModeRTZ
+    OutputLinesEXT
+    OutputPrimitivesEXT
+}
+
+pub fn ExecutionMode.from_u32(raw: u32) -> Option<ExecutionMode> {
+    match raw {
+        0u32 => .Some(.Invocations),
+        1u32 => .Some(.SpacingEqual),
+        2u32 => .Some(.SpacingFractionalEven),
+        3u32 => .Some(.SpacingFractionalOdd),
+        4u32 => .Some(.VertexOrderCw),
+        5u32 => .Some(.VertexOrderCcw),
+        6u32 => .Some(.PixelCenterInteger),
+        7u32 => .Some(.OriginUpperLeft),
+        8u32 => .Some(.OriginLowerLeft),
+        9u32 => .Some(.EarlyFragmentTests),
+        10u32 => .Some(.PointMode),
+        11u32 => .Some(.Xfb),
+        12u32 => .Some(.DepthReplacing),
+        14u32 => .Some(.DepthGreater),
+        15u32 => .Some(.DepthLess),
+        16u32 => .Some(.DepthUnchanged),
+        17u32 => .Some(.LocalSize),
+        18u32 => .Some(.LocalSizeHint),
+        19u32 => .Some(.InputPoints),
+        20u32 => .Some(.InputLines),
+        21u32 => .Some(.InputLinesAdjacency),
+        22u32 => .Some(.Triangles),
+        23u32 => .Some(.InputTrianglesAdjacency),
+        24u32 => .Some(.Quads),
+        25u32 => .Some(.Isolines),
+        26u32 => .Some(.OutputVertices),
+        27u32 => .Some(.OutputPoints),
+        28u32 => .Some(.OutputLineStrip),
+        29u32 => .Some(.OutputTriangleStrip),
+        30u32 => .Some(.VecTypeHint),
+        31u32 => .Some(.ContractionOff),
+        33u32 => .Some(.Initializer),
+        34u32 => .Some(.Finalizer),
+        35u32 => .Some(.SubgroupSize),
+        36u32 => .Some(.SubgroupsPerWorkgroup),
+        37u32 => .Some(.SubgroupsPerWorkgroupId),
+        38u32 => .Some(.LocalSizeId),
+        39u32 => .Some(.LocalSizeHintId),
+        4421u32 => .Some(.SubgroupUniformControlFlowKHR),
+        4446u32 => .Some(.PostDepthCoverage),
+        4459u32 => .Some(.DenormPreserve),
+        4460u32 => .Some(.DenormFlushToZero),
+        4461u32 => .Some(.SignedZeroInfNanPreserve),
+        4462u32 => .Some(.RoundingModeRTE),
+        4463u32 => .Some(.RoundingModeRTZ),
+        5269u32 => .Some(.OutputLinesEXT),
+        5270u32 => .Some(.OutputPrimitivesEXT),
+        _ => .None,
+    }
+}
+
+pub fn ExecutionMode.decode(raw: u32) -> ExecutionMode fails { SpirvError } {
+    if ExecutionMode.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_EXECUTION_MODE, raw: raw }
+    }
+}
+
+pub fn ExecutionMode.to_u32(v: ExecutionMode) -> u32 {
+    match v {
+        .Invocations => 0u32,
+        .SpacingEqual => 1u32,
+        .SpacingFractionalEven => 2u32,
+        .SpacingFractionalOdd => 3u32,
+        .VertexOrderCw => 4u32,
+        .VertexOrderCcw => 5u32,
+        .PixelCenterInteger => 6u32,
+        .OriginUpperLeft => 7u32,
+        .OriginLowerLeft => 8u32,
+        .EarlyFragmentTests => 9u32,
+        .PointMode => 10u32,
+        .Xfb => 11u32,
+        .DepthReplacing => 12u32,
+        .DepthGreater => 14u32,
+        .DepthLess => 15u32,
+        .DepthUnchanged => 16u32,
+        .LocalSize => 17u32,
+        .LocalSizeHint => 18u32,
+        .InputPoints => 19u32,
+        .InputLines => 20u32,
+        .InputLinesAdjacency => 21u32,
+        .Triangles => 22u32,
+        .InputTrianglesAdjacency => 23u32,
+        .Quads => 24u32,
+        .Isolines => 25u32,
+        .OutputVertices => 26u32,
+        .OutputPoints => 27u32,
+        .OutputLineStrip => 28u32,
+        .OutputTriangleStrip => 29u32,
+        .VecTypeHint => 30u32,
+        .ContractionOff => 31u32,
+        .Initializer => 33u32,
+        .Finalizer => 34u32,
+        .SubgroupSize => 35u32,
+        .SubgroupsPerWorkgroup => 36u32,
+        .SubgroupsPerWorkgroupId => 37u32,
+        .LocalSizeId => 38u32,
+        .LocalSizeHintId => 39u32,
+        .SubgroupUniformControlFlowKHR => 4421u32,
+        .PostDepthCoverage => 4446u32,
+        .DenormPreserve => 4459u32,
+        .DenormFlushToZero => 4460u32,
+        .SignedZeroInfNanPreserve => 4461u32,
+        .RoundingModeRTE => 4462u32,
+        .RoundingModeRTZ => 4463u32,
+        .OutputLinesEXT => 5269u32,
+        .OutputPrimitivesEXT => 5270u32,
+    }
+}
+
+pub fn ExecutionMode.name(v: ExecutionMode) -> str {
+    match v {
+        .Invocations => "Invocations",
+        .SpacingEqual => "SpacingEqual",
+        .SpacingFractionalEven => "SpacingFractionalEven",
+        .SpacingFractionalOdd => "SpacingFractionalOdd",
+        .VertexOrderCw => "VertexOrderCw",
+        .VertexOrderCcw => "VertexOrderCcw",
+        .PixelCenterInteger => "PixelCenterInteger",
+        .OriginUpperLeft => "OriginUpperLeft",
+        .OriginLowerLeft => "OriginLowerLeft",
+        .EarlyFragmentTests => "EarlyFragmentTests",
+        .PointMode => "PointMode",
+        .Xfb => "Xfb",
+        .DepthReplacing => "DepthReplacing",
+        .DepthGreater => "DepthGreater",
+        .DepthLess => "DepthLess",
+        .DepthUnchanged => "DepthUnchanged",
+        .LocalSize => "LocalSize",
+        .LocalSizeHint => "LocalSizeHint",
+        .InputPoints => "InputPoints",
+        .InputLines => "InputLines",
+        .InputLinesAdjacency => "InputLinesAdjacency",
+        .Triangles => "Triangles",
+        .InputTrianglesAdjacency => "InputTrianglesAdjacency",
+        .Quads => "Quads",
+        .Isolines => "Isolines",
+        .OutputVertices => "OutputVertices",
+        .OutputPoints => "OutputPoints",
+        .OutputLineStrip => "OutputLineStrip",
+        .OutputTriangleStrip => "OutputTriangleStrip",
+        .VecTypeHint => "VecTypeHint",
+        .ContractionOff => "ContractionOff",
+        .Initializer => "Initializer",
+        .Finalizer => "Finalizer",
+        .SubgroupSize => "SubgroupSize",
+        .SubgroupsPerWorkgroup => "SubgroupsPerWorkgroup",
+        .SubgroupsPerWorkgroupId => "SubgroupsPerWorkgroupId",
+        .LocalSizeId => "LocalSizeId",
+        .LocalSizeHintId => "LocalSizeHintId",
+        .SubgroupUniformControlFlowKHR => "SubgroupUniformControlFlowKHR",
+        .PostDepthCoverage => "PostDepthCoverage",
+        .DenormPreserve => "DenormPreserve",
+        .DenormFlushToZero => "DenormFlushToZero",
+        .SignedZeroInfNanPreserve => "SignedZeroInfNanPreserve",
+        .RoundingModeRTE => "RoundingModeRTE",
+        .RoundingModeRTZ => "RoundingModeRTZ",
+        .OutputLinesEXT => "OutputLinesEXT",
+        .OutputPrimitivesEXT => "OutputPrimitivesEXT",
+    }
+}
+
+/// SPIR-V StorageClass operand.
+@derive(Copy, Eq, Show)
+pub enum StorageClass {
+    UniformConstant
+    Input
+    Uniform
+    Output
+    Workgroup
+    CrossWorkgroup
+    Private
+    Function
+    Generic
+    PushConstant
+    AtomicCounter
+    Image
+    StorageBuffer
+    CallableDataKHR
+    IncomingCallableDataKHR
+    RayPayloadKHR
+    HitAttributeKHR
+    IncomingRayPayloadKHR
+    ShaderRecordBufferKHR
+    PhysicalStorageBuffer
+    TaskPayloadWorkgroupEXT
+}
+
+pub fn StorageClass.from_u32(raw: u32) -> Option<StorageClass> {
+    match raw {
+        0u32 => .Some(.UniformConstant),
+        1u32 => .Some(.Input),
+        2u32 => .Some(.Uniform),
+        3u32 => .Some(.Output),
+        4u32 => .Some(.Workgroup),
+        5u32 => .Some(.CrossWorkgroup),
+        6u32 => .Some(.Private),
+        7u32 => .Some(.Function),
+        8u32 => .Some(.Generic),
+        9u32 => .Some(.PushConstant),
+        10u32 => .Some(.AtomicCounter),
+        11u32 => .Some(.Image),
+        12u32 => .Some(.StorageBuffer),
+        5328u32 => .Some(.CallableDataKHR),
+        5329u32 => .Some(.IncomingCallableDataKHR),
+        5338u32 => .Some(.RayPayloadKHR),
+        5339u32 => .Some(.HitAttributeKHR),
+        5342u32 => .Some(.IncomingRayPayloadKHR),
+        5343u32 => .Some(.ShaderRecordBufferKHR),
+        5349u32 => .Some(.PhysicalStorageBuffer),
+        5402u32 => .Some(.TaskPayloadWorkgroupEXT),
+        _ => .None,
+    }
+}
+
+pub fn StorageClass.decode(raw: u32) -> StorageClass fails { SpirvError } {
+    if StorageClass.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_STORAGE_CLASS, raw: raw }
+    }
+}
+
+pub fn StorageClass.to_u32(v: StorageClass) -> u32 {
+    match v {
+        .UniformConstant => 0u32,
+        .Input => 1u32,
+        .Uniform => 2u32,
+        .Output => 3u32,
+        .Workgroup => 4u32,
+        .CrossWorkgroup => 5u32,
+        .Private => 6u32,
+        .Function => 7u32,
+        .Generic => 8u32,
+        .PushConstant => 9u32,
+        .AtomicCounter => 10u32,
+        .Image => 11u32,
+        .StorageBuffer => 12u32,
+        .CallableDataKHR => 5328u32,
+        .IncomingCallableDataKHR => 5329u32,
+        .RayPayloadKHR => 5338u32,
+        .HitAttributeKHR => 5339u32,
+        .IncomingRayPayloadKHR => 5342u32,
+        .ShaderRecordBufferKHR => 5343u32,
+        .PhysicalStorageBuffer => 5349u32,
+        .TaskPayloadWorkgroupEXT => 5402u32,
+    }
+}
+
+pub fn StorageClass.name(v: StorageClass) -> str {
+    match v {
+        .UniformConstant => "UniformConstant",
+        .Input => "Input",
+        .Uniform => "Uniform",
+        .Output => "Output",
+        .Workgroup => "Workgroup",
+        .CrossWorkgroup => "CrossWorkgroup",
+        .Private => "Private",
+        .Function => "Function",
+        .Generic => "Generic",
+        .PushConstant => "PushConstant",
+        .AtomicCounter => "AtomicCounter",
+        .Image => "Image",
+        .StorageBuffer => "StorageBuffer",
+        .CallableDataKHR => "CallableDataKHR",
+        .IncomingCallableDataKHR => "IncomingCallableDataKHR",
+        .RayPayloadKHR => "RayPayloadKHR",
+        .HitAttributeKHR => "HitAttributeKHR",
+        .IncomingRayPayloadKHR => "IncomingRayPayloadKHR",
+        .ShaderRecordBufferKHR => "ShaderRecordBufferKHR",
+        .PhysicalStorageBuffer => "PhysicalStorageBuffer",
+        .TaskPayloadWorkgroupEXT => "TaskPayloadWorkgroupEXT",
+    }
+}
+
+/// SPIR-V image dimensionality (`Dim`) operand.
+@derive(Copy, Eq, Show)
+pub enum Dim {
+    Dim1D
+    Dim2D
+    Dim3D
+    DimCube
+    DimRect
+    DimBuffer
+    DimSubpassData
+}
+
+pub fn Dim.from_u32(raw: u32) -> Option<Dim> {
+    match raw {
+        0u32 => .Some(.Dim1D),
+        1u32 => .Some(.Dim2D),
+        2u32 => .Some(.Dim3D),
+        3u32 => .Some(.DimCube),
+        4u32 => .Some(.DimRect),
+        5u32 => .Some(.DimBuffer),
+        6u32 => .Some(.DimSubpassData),
+        _ => .None,
+    }
+}
+
+pub fn Dim.decode(raw: u32) -> Dim fails { SpirvError } {
+    if Dim.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_DIM, raw: raw }
+    }
+}
+
+pub fn Dim.to_u32(v: Dim) -> u32 {
+    match v {
+        .Dim1D => 0u32,
+        .Dim2D => 1u32,
+        .Dim3D => 2u32,
+        .DimCube => 3u32,
+        .DimRect => 4u32,
+        .DimBuffer => 5u32,
+        .DimSubpassData => 6u32,
+    }
+}
+
+pub fn Dim.name(v: Dim) -> str {
+    match v {
+        .Dim1D => "Dim1D",
+        .Dim2D => "Dim2D",
+        .Dim3D => "Dim3D",
+        .DimCube => "DimCube",
+        .DimRect => "DimRect",
+        .DimBuffer => "DimBuffer",
+        .DimSubpassData => "DimSubpassData",
+    }
+}
+
+/// SPIR-V storage image format (`ImageFormat`) operand (all 42 core formats).
+@derive(Copy, Eq, Show)
+pub enum ImageFormat {
+    Unknown
+    Rgba32f
+    Rgba16f
+    R32f
+    Rgba8
+    Rgba8Snorm
+    Rg32f
+    Rg16f
+    R11fG11fB10f
+    R16f
+    Rgba16
+    Rgb10A2
+    Rg16
+    Rg8
+    R16
+    R8
+    Rgba16Snorm
+    Rg16Snorm
+    Rg8Snorm
+    R16Snorm
+    R8Snorm
+    Rgba32i
+    Rgba16i
+    Rgba8i
+    R32i
+    Rg32i
+    Rg16i
+    Rg8i
+    R16i
+    R8i
+    Rgba32ui
+    Rgba16ui
+    Rgba8ui
+    R32ui
+    Rgb10a2ui
+    Rg32ui
+    Rg16ui
+    Rg8ui
+    R16ui
+    R8ui
+    R64ui
+    R64i
+}
+
+pub fn ImageFormat.from_u32(raw: u32) -> Option<ImageFormat> {
+    match raw {
+        0u32 => .Some(.Unknown),
+        1u32 => .Some(.Rgba32f),
+        2u32 => .Some(.Rgba16f),
+        3u32 => .Some(.R32f),
+        4u32 => .Some(.Rgba8),
+        5u32 => .Some(.Rgba8Snorm),
+        6u32 => .Some(.Rg32f),
+        7u32 => .Some(.Rg16f),
+        8u32 => .Some(.R11fG11fB10f),
+        9u32 => .Some(.R16f),
+        10u32 => .Some(.Rgba16),
+        11u32 => .Some(.Rgb10A2),
+        12u32 => .Some(.Rg16),
+        13u32 => .Some(.Rg8),
+        14u32 => .Some(.R16),
+        15u32 => .Some(.R8),
+        16u32 => .Some(.Rgba16Snorm),
+        17u32 => .Some(.Rg16Snorm),
+        18u32 => .Some(.Rg8Snorm),
+        19u32 => .Some(.R16Snorm),
+        20u32 => .Some(.R8Snorm),
+        21u32 => .Some(.Rgba32i),
+        22u32 => .Some(.Rgba16i),
+        23u32 => .Some(.Rgba8i),
+        24u32 => .Some(.R32i),
+        25u32 => .Some(.Rg32i),
+        26u32 => .Some(.Rg16i),
+        27u32 => .Some(.Rg8i),
+        28u32 => .Some(.R16i),
+        29u32 => .Some(.R8i),
+        30u32 => .Some(.Rgba32ui),
+        31u32 => .Some(.Rgba16ui),
+        32u32 => .Some(.Rgba8ui),
+        33u32 => .Some(.R32ui),
+        34u32 => .Some(.Rgb10a2ui),
+        35u32 => .Some(.Rg32ui),
+        36u32 => .Some(.Rg16ui),
+        37u32 => .Some(.Rg8ui),
+        38u32 => .Some(.R16ui),
+        39u32 => .Some(.R8ui),
+        40u32 => .Some(.R64ui),
+        41u32 => .Some(.R64i),
+        _ => .None,
+    }
+}
+
+pub fn ImageFormat.decode(raw: u32) -> ImageFormat fails { SpirvError } {
+    if ImageFormat.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_IMAGE_FORMAT, raw: raw }
+    }
+}
+
+pub fn ImageFormat.to_u32(v: ImageFormat) -> u32 {
+    match v {
+        .Unknown => 0u32,
+        .Rgba32f => 1u32,
+        .Rgba16f => 2u32,
+        .R32f => 3u32,
+        .Rgba8 => 4u32,
+        .Rgba8Snorm => 5u32,
+        .Rg32f => 6u32,
+        .Rg16f => 7u32,
+        .R11fG11fB10f => 8u32,
+        .R16f => 9u32,
+        .Rgba16 => 10u32,
+        .Rgb10A2 => 11u32,
+        .Rg16 => 12u32,
+        .Rg8 => 13u32,
+        .R16 => 14u32,
+        .R8 => 15u32,
+        .Rgba16Snorm => 16u32,
+        .Rg16Snorm => 17u32,
+        .Rg8Snorm => 18u32,
+        .R16Snorm => 19u32,
+        .R8Snorm => 20u32,
+        .Rgba32i => 21u32,
+        .Rgba16i => 22u32,
+        .Rgba8i => 23u32,
+        .R32i => 24u32,
+        .Rg32i => 25u32,
+        .Rg16i => 26u32,
+        .Rg8i => 27u32,
+        .R16i => 28u32,
+        .R8i => 29u32,
+        .Rgba32ui => 30u32,
+        .Rgba16ui => 31u32,
+        .Rgba8ui => 32u32,
+        .R32ui => 33u32,
+        .Rgb10a2ui => 34u32,
+        .Rg32ui => 35u32,
+        .Rg16ui => 36u32,
+        .Rg8ui => 37u32,
+        .R16ui => 38u32,
+        .R8ui => 39u32,
+        .R64ui => 40u32,
+        .R64i => 41u32,
+    }
+}
+
+pub fn ImageFormat.name(v: ImageFormat) -> str {
+    match v {
+        .Unknown => "Unknown",
+        .Rgba32f => "Rgba32f",
+        .Rgba16f => "Rgba16f",
+        .R32f => "R32f",
+        .Rgba8 => "Rgba8",
+        .Rgba8Snorm => "Rgba8Snorm",
+        .Rg32f => "Rg32f",
+        .Rg16f => "Rg16f",
+        .R11fG11fB10f => "R11fG11fB10f",
+        .R16f => "R16f",
+        .Rgba16 => "Rgba16",
+        .Rgb10A2 => "Rgb10A2",
+        .Rg16 => "Rg16",
+        .Rg8 => "Rg8",
+        .R16 => "R16",
+        .R8 => "R8",
+        .Rgba16Snorm => "Rgba16Snorm",
+        .Rg16Snorm => "Rg16Snorm",
+        .Rg8Snorm => "Rg8Snorm",
+        .R16Snorm => "R16Snorm",
+        .R8Snorm => "R8Snorm",
+        .Rgba32i => "Rgba32i",
+        .Rgba16i => "Rgba16i",
+        .Rgba8i => "Rgba8i",
+        .R32i => "R32i",
+        .Rg32i => "Rg32i",
+        .Rg16i => "Rg16i",
+        .Rg8i => "Rg8i",
+        .R16i => "R16i",
+        .R8i => "R8i",
+        .Rgba32ui => "Rgba32ui",
+        .Rgba16ui => "Rgba16ui",
+        .Rgba8ui => "Rgba8ui",
+        .R32ui => "R32ui",
+        .Rgb10a2ui => "Rgb10a2ui",
+        .Rg32ui => "Rg32ui",
+        .Rg16ui => "Rg16ui",
+        .Rg8ui => "Rg8ui",
+        .R16ui => "R16ui",
+        .R8ui => "R8ui",
+        .R64ui => "R64ui",
+        .R64i => "R64i",
+    }
+}
+
+/// SPIR-V Decoration operand (core 0..=47 + wrap flags).
+@derive(Copy, Eq, Show)
+pub enum Decoration {
+    RelaxedPrecision
+    SpecId
+    Block
+    BufferBlock
+    RowMajor
+    ColMajor
+    ArrayStride
+    MatrixStride
+    GLSLShared
+    GLSLPacked
+    CPacked
+    BuiltIn
+    NoPerspective
+    Flat
+    Patch
+    Centroid
+    Sample
+    Invariant
+    Restrict
+    Aliased
+    Volatile
+    Constant
+    Coherent
+    NonWritable
+    NonReadable
+    Uniform
+    UniformId
+    SaturatedConversion
+    Stream
+    Location
+    Component
+    Index
+    Binding
+    DescriptorSet
+    Offset
+    XfbBuffer
+    XfbStride
+    FuncParamAttr
+    FPRoundingMode
+    FPFastMathMode
+    LinkageAttributes
+    NoContraction
+    InputAttachmentIndex
+    Alignment
+    MaxByteOffset
+    AlignmentId
+    MaxByteOffsetId
+    NoSignedWrap
+    NoUnsignedWrap
+}
+
+pub fn Decoration.from_u32(raw: u32) -> Option<Decoration> {
+    match raw {
+        0u32 => .Some(.RelaxedPrecision),
+        1u32 => .Some(.SpecId),
+        2u32 => .Some(.Block),
+        3u32 => .Some(.BufferBlock),
+        4u32 => .Some(.RowMajor),
+        5u32 => .Some(.ColMajor),
+        6u32 => .Some(.ArrayStride),
+        7u32 => .Some(.MatrixStride),
+        8u32 => .Some(.GLSLShared),
+        9u32 => .Some(.GLSLPacked),
+        10u32 => .Some(.CPacked),
+        11u32 => .Some(.BuiltIn),
+        13u32 => .Some(.NoPerspective),
+        14u32 => .Some(.Flat),
+        15u32 => .Some(.Patch),
+        16u32 => .Some(.Centroid),
+        17u32 => .Some(.Sample),
+        18u32 => .Some(.Invariant),
+        19u32 => .Some(.Restrict),
+        20u32 => .Some(.Aliased),
+        21u32 => .Some(.Volatile),
+        22u32 => .Some(.Constant),
+        23u32 => .Some(.Coherent),
+        24u32 => .Some(.NonWritable),
+        25u32 => .Some(.NonReadable),
+        26u32 => .Some(.Uniform),
+        27u32 => .Some(.UniformId),
+        28u32 => .Some(.SaturatedConversion),
+        29u32 => .Some(.Stream),
+        30u32 => .Some(.Location),
+        31u32 => .Some(.Component),
+        32u32 => .Some(.Index),
+        33u32 => .Some(.Binding),
+        34u32 => .Some(.DescriptorSet),
+        35u32 => .Some(.Offset),
+        36u32 => .Some(.XfbBuffer),
+        37u32 => .Some(.XfbStride),
+        38u32 => .Some(.FuncParamAttr),
+        39u32 => .Some(.FPRoundingMode),
+        40u32 => .Some(.FPFastMathMode),
+        41u32 => .Some(.LinkageAttributes),
+        42u32 => .Some(.NoContraction),
+        43u32 => .Some(.InputAttachmentIndex),
+        44u32 => .Some(.Alignment),
+        45u32 => .Some(.MaxByteOffset),
+        46u32 => .Some(.AlignmentId),
+        47u32 => .Some(.MaxByteOffsetId),
+        4469u32 => .Some(.NoSignedWrap),
+        4470u32 => .Some(.NoUnsignedWrap),
+        _ => .None,
+    }
+}
+
+pub fn Decoration.decode(raw: u32) -> Decoration fails { SpirvError } {
+    if Decoration.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_DECORATION, raw: raw }
+    }
+}
+
+pub fn Decoration.to_u32(v: Decoration) -> u32 {
+    match v {
+        .RelaxedPrecision => 0u32,
+        .SpecId => 1u32,
+        .Block => 2u32,
+        .BufferBlock => 3u32,
+        .RowMajor => 4u32,
+        .ColMajor => 5u32,
+        .ArrayStride => 6u32,
+        .MatrixStride => 7u32,
+        .GLSLShared => 8u32,
+        .GLSLPacked => 9u32,
+        .CPacked => 10u32,
+        .BuiltIn => 11u32,
+        .NoPerspective => 13u32,
+        .Flat => 14u32,
+        .Patch => 15u32,
+        .Centroid => 16u32,
+        .Sample => 17u32,
+        .Invariant => 18u32,
+        .Restrict => 19u32,
+        .Aliased => 20u32,
+        .Volatile => 21u32,
+        .Constant => 22u32,
+        .Coherent => 23u32,
+        .NonWritable => 24u32,
+        .NonReadable => 25u32,
+        .Uniform => 26u32,
+        .UniformId => 27u32,
+        .SaturatedConversion => 28u32,
+        .Stream => 29u32,
+        .Location => 30u32,
+        .Component => 31u32,
+        .Index => 32u32,
+        .Binding => 33u32,
+        .DescriptorSet => 34u32,
+        .Offset => 35u32,
+        .XfbBuffer => 36u32,
+        .XfbStride => 37u32,
+        .FuncParamAttr => 38u32,
+        .FPRoundingMode => 39u32,
+        .FPFastMathMode => 40u32,
+        .LinkageAttributes => 41u32,
+        .NoContraction => 42u32,
+        .InputAttachmentIndex => 43u32,
+        .Alignment => 44u32,
+        .MaxByteOffset => 45u32,
+        .AlignmentId => 46u32,
+        .MaxByteOffsetId => 47u32,
+        .NoSignedWrap => 4469u32,
+        .NoUnsignedWrap => 4470u32,
+    }
+}
+
+pub fn Decoration.name(v: Decoration) -> str {
+    match v {
+        .RelaxedPrecision => "RelaxedPrecision",
+        .SpecId => "SpecId",
+        .Block => "Block",
+        .BufferBlock => "BufferBlock",
+        .RowMajor => "RowMajor",
+        .ColMajor => "ColMajor",
+        .ArrayStride => "ArrayStride",
+        .MatrixStride => "MatrixStride",
+        .GLSLShared => "GLSLShared",
+        .GLSLPacked => "GLSLPacked",
+        .CPacked => "CPacked",
+        .BuiltIn => "BuiltIn",
+        .NoPerspective => "NoPerspective",
+        .Flat => "Flat",
+        .Patch => "Patch",
+        .Centroid => "Centroid",
+        .Sample => "Sample",
+        .Invariant => "Invariant",
+        .Restrict => "Restrict",
+        .Aliased => "Aliased",
+        .Volatile => "Volatile",
+        .Constant => "Constant",
+        .Coherent => "Coherent",
+        .NonWritable => "NonWritable",
+        .NonReadable => "NonReadable",
+        .Uniform => "Uniform",
+        .UniformId => "UniformId",
+        .SaturatedConversion => "SaturatedConversion",
+        .Stream => "Stream",
+        .Location => "Location",
+        .Component => "Component",
+        .Index => "Index",
+        .Binding => "Binding",
+        .DescriptorSet => "DescriptorSet",
+        .Offset => "Offset",
+        .XfbBuffer => "XfbBuffer",
+        .XfbStride => "XfbStride",
+        .FuncParamAttr => "FuncParamAttr",
+        .FPRoundingMode => "FPRoundingMode",
+        .FPFastMathMode => "FPFastMathMode",
+        .LinkageAttributes => "LinkageAttributes",
+        .NoContraction => "NoContraction",
+        .InputAttachmentIndex => "InputAttachmentIndex",
+        .Alignment => "Alignment",
+        .MaxByteOffset => "MaxByteOffset",
+        .AlignmentId => "AlignmentId",
+        .MaxByteOffsetId => "MaxByteOffsetId",
+        .NoSignedWrap => "NoSignedWrap",
+        .NoUnsignedWrap => "NoUnsignedWrap",
+    }
+}
+
+/// SPIR-V Capability operand (core 0..=70 + standard Vulkan/ray-tracing/memory-model caps).
+@derive(Copy, Eq, Show)
+pub enum Capability {
+    Matrix
+    Shader
+    Geometry
+    Tessellation
+    Addresses
+    Linkage
+    Kernel
+    Vector16
+    Float16Buffer
+    Float16
+    Float64
+    Int64
+    Int64Atomics
+    ImageBasic
+    ImageReadWrite
+    ImageMipmap
+    Pipes
+    Groups
+    DeviceEnqueue
+    LiteralSampler
+    AtomicStorage
+    Int16
+    TessellationPointSize
+    GeometryPointSize
+    ImageGatherExtended
+    StorageImageMultisample
+    UniformBufferArrayDynamicIndexing
+    SampledImageArrayDynamicIndexing
+    StorageBufferArrayDynamicIndexing
+    StorageImageArrayDynamicIndexing
+    ClipDistance
+    CullDistance
+    ImageCubeArray
+    SampleRateShading
+    ImageRect
+    SampledRect
+    GenericPointer
+    Int8
+    InputAttachment
+    SparseResidency
+    MinLod
+    Sampled1D
+    Image1D
+    SampledCubeArray
+    SampledBuffer
+    ImageBuffer
+    ImageMSArray
+    StorageImageExtendedFormats
+    ImageQuery
+    DerivativeControl
+    InterpolationFunction
+    TransformFeedback
+    GeometryStreams
+    StorageImageReadWithoutFormat
+    StorageImageWriteWithoutFormat
+    MultiViewport
+    SubgroupDispatch
+    NamedBarrier
+    PipeStorage
+    GroupNonUniform
+    GroupNonUniformVote
+    GroupNonUniformArithmetic
+    GroupNonUniformBallot
+    GroupNonUniformShuffle
+    GroupNonUniformShuffleRelative
+    GroupNonUniformClustered
+    GroupNonUniformQuad
+    ShaderLayer
+    ShaderViewportIndex
+    FragmentShadingRateKHR
+    SubgroupBallotKHR
+    StorageBuffer16BitAccess
+    UniformAndStorageBuffer16BitAccess
+    StoragePushConstant16
+    StorageInputOutput16
+    DeviceGroup
+    MultiView
+    VariablePointersStorageBuffer
+    VariablePointers
+    AtomicStorageOps
+    SampleMaskPostDepthCoverage
+    RoundingModeRTE
+    RayQueryProvisionalKHR
+    RayQueryKHR
+    RayTracingKHR
+    MeshShadingEXT
+    ShaderNonUniform
+    StorageImageArrayNonUniformIndexing
+    UniformTexelBufferArrayNonUniformIndexing
+    VulkanMemoryModel
+    PhysicalStorageBufferAddresses
+}
+
+pub fn Capability.from_u32(raw: u32) -> Option<Capability> {
+    match raw {
+        0u32 => .Some(.Matrix),
+        1u32 => .Some(.Shader),
+        2u32 => .Some(.Geometry),
+        3u32 => .Some(.Tessellation),
+        4u32 => .Some(.Addresses),
+        5u32 => .Some(.Linkage),
+        6u32 => .Some(.Kernel),
+        7u32 => .Some(.Vector16),
+        8u32 => .Some(.Float16Buffer),
+        9u32 => .Some(.Float16),
+        10u32 => .Some(.Float64),
+        11u32 => .Some(.Int64),
+        12u32 => .Some(.Int64Atomics),
+        13u32 => .Some(.ImageBasic),
+        14u32 => .Some(.ImageReadWrite),
+        15u32 => .Some(.ImageMipmap),
+        17u32 => .Some(.Pipes),
+        18u32 => .Some(.Groups),
+        19u32 => .Some(.DeviceEnqueue),
+        20u32 => .Some(.LiteralSampler),
+        21u32 => .Some(.AtomicStorage),
+        22u32 => .Some(.Int16),
+        23u32 => .Some(.TessellationPointSize),
+        24u32 => .Some(.GeometryPointSize),
+        25u32 => .Some(.ImageGatherExtended),
+        27u32 => .Some(.StorageImageMultisample),
+        28u32 => .Some(.UniformBufferArrayDynamicIndexing),
+        29u32 => .Some(.SampledImageArrayDynamicIndexing),
+        30u32 => .Some(.StorageBufferArrayDynamicIndexing),
+        31u32 => .Some(.StorageImageArrayDynamicIndexing),
+        32u32 => .Some(.ClipDistance),
+        33u32 => .Some(.CullDistance),
+        34u32 => .Some(.ImageCubeArray),
+        35u32 => .Some(.SampleRateShading),
+        36u32 => .Some(.ImageRect),
+        37u32 => .Some(.SampledRect),
+        38u32 => .Some(.GenericPointer),
+        39u32 => .Some(.Int8),
+        40u32 => .Some(.InputAttachment),
+        41u32 => .Some(.SparseResidency),
+        42u32 => .Some(.MinLod),
+        43u32 => .Some(.Sampled1D),
+        44u32 => .Some(.Image1D),
+        45u32 => .Some(.SampledCubeArray),
+        46u32 => .Some(.SampledBuffer),
+        47u32 => .Some(.ImageBuffer),
+        48u32 => .Some(.ImageMSArray),
+        49u32 => .Some(.StorageImageExtendedFormats),
+        50u32 => .Some(.ImageQuery),
+        51u32 => .Some(.DerivativeControl),
+        52u32 => .Some(.InterpolationFunction),
+        53u32 => .Some(.TransformFeedback),
+        54u32 => .Some(.GeometryStreams),
+        55u32 => .Some(.StorageImageReadWithoutFormat),
+        56u32 => .Some(.StorageImageWriteWithoutFormat),
+        57u32 => .Some(.MultiViewport),
+        58u32 => .Some(.SubgroupDispatch),
+        59u32 => .Some(.NamedBarrier),
+        60u32 => .Some(.PipeStorage),
+        61u32 => .Some(.GroupNonUniform),
+        62u32 => .Some(.GroupNonUniformVote),
+        63u32 => .Some(.GroupNonUniformArithmetic),
+        64u32 => .Some(.GroupNonUniformBallot),
+        65u32 => .Some(.GroupNonUniformShuffle),
+        66u32 => .Some(.GroupNonUniformShuffleRelative),
+        67u32 => .Some(.GroupNonUniformClustered),
+        68u32 => .Some(.GroupNonUniformQuad),
+        69u32 => .Some(.ShaderLayer),
+        70u32 => .Some(.ShaderViewportIndex),
+        4422u32 => .Some(.FragmentShadingRateKHR),
+        4423u32 => .Some(.SubgroupBallotKHR),
+        4433u32 => .Some(.StorageBuffer16BitAccess),
+        4434u32 => .Some(.UniformAndStorageBuffer16BitAccess),
+        4435u32 => .Some(.StoragePushConstant16),
+        4436u32 => .Some(.StorageInputOutput16),
+        4437u32 => .Some(.DeviceGroup),
+        4439u32 => .Some(.MultiView),
+        4441u32 => .Some(.VariablePointersStorageBuffer),
+        4442u32 => .Some(.VariablePointers),
+        4445u32 => .Some(.AtomicStorageOps),
+        4447u32 => .Some(.SampleMaskPostDepthCoverage),
+        4467u32 => .Some(.RoundingModeRTE),
+        4471u32 => .Some(.RayQueryProvisionalKHR),
+        4472u32 => .Some(.RayQueryKHR),
+        4479u32 => .Some(.RayTracingKHR),
+        5283u32 => .Some(.MeshShadingEXT),
+        5301u32 => .Some(.ShaderNonUniform),
+        5309u32 => .Some(.StorageImageArrayNonUniformIndexing),
+        5311u32 => .Some(.UniformTexelBufferArrayNonUniformIndexing),
+        5345u32 => .Some(.VulkanMemoryModel),
+        5347u32 => .Some(.PhysicalStorageBufferAddresses),
+        _ => .None,
+    }
+}
+
+pub fn Capability.decode(raw: u32) -> Capability fails { SpirvError } {
+    if Capability.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_CAPABILITY, raw: raw }
+    }
+}
+
+pub fn Capability.to_u32(v: Capability) -> u32 {
+    match v {
+        .Matrix => 0u32,
+        .Shader => 1u32,
+        .Geometry => 2u32,
+        .Tessellation => 3u32,
+        .Addresses => 4u32,
+        .Linkage => 5u32,
+        .Kernel => 6u32,
+        .Vector16 => 7u32,
+        .Float16Buffer => 8u32,
+        .Float16 => 9u32,
+        .Float64 => 10u32,
+        .Int64 => 11u32,
+        .Int64Atomics => 12u32,
+        .ImageBasic => 13u32,
+        .ImageReadWrite => 14u32,
+        .ImageMipmap => 15u32,
+        .Pipes => 17u32,
+        .Groups => 18u32,
+        .DeviceEnqueue => 19u32,
+        .LiteralSampler => 20u32,
+        .AtomicStorage => 21u32,
+        .Int16 => 22u32,
+        .TessellationPointSize => 23u32,
+        .GeometryPointSize => 24u32,
+        .ImageGatherExtended => 25u32,
+        .StorageImageMultisample => 27u32,
+        .UniformBufferArrayDynamicIndexing => 28u32,
+        .SampledImageArrayDynamicIndexing => 29u32,
+        .StorageBufferArrayDynamicIndexing => 30u32,
+        .StorageImageArrayDynamicIndexing => 31u32,
+        .ClipDistance => 32u32,
+        .CullDistance => 33u32,
+        .ImageCubeArray => 34u32,
+        .SampleRateShading => 35u32,
+        .ImageRect => 36u32,
+        .SampledRect => 37u32,
+        .GenericPointer => 38u32,
+        .Int8 => 39u32,
+        .InputAttachment => 40u32,
+        .SparseResidency => 41u32,
+        .MinLod => 42u32,
+        .Sampled1D => 43u32,
+        .Image1D => 44u32,
+        .SampledCubeArray => 45u32,
+        .SampledBuffer => 46u32,
+        .ImageBuffer => 47u32,
+        .ImageMSArray => 48u32,
+        .StorageImageExtendedFormats => 49u32,
+        .ImageQuery => 50u32,
+        .DerivativeControl => 51u32,
+        .InterpolationFunction => 52u32,
+        .TransformFeedback => 53u32,
+        .GeometryStreams => 54u32,
+        .StorageImageReadWithoutFormat => 55u32,
+        .StorageImageWriteWithoutFormat => 56u32,
+        .MultiViewport => 57u32,
+        .SubgroupDispatch => 58u32,
+        .NamedBarrier => 59u32,
+        .PipeStorage => 60u32,
+        .GroupNonUniform => 61u32,
+        .GroupNonUniformVote => 62u32,
+        .GroupNonUniformArithmetic => 63u32,
+        .GroupNonUniformBallot => 64u32,
+        .GroupNonUniformShuffle => 65u32,
+        .GroupNonUniformShuffleRelative => 66u32,
+        .GroupNonUniformClustered => 67u32,
+        .GroupNonUniformQuad => 68u32,
+        .ShaderLayer => 69u32,
+        .ShaderViewportIndex => 70u32,
+        .FragmentShadingRateKHR => 4422u32,
+        .SubgroupBallotKHR => 4423u32,
+        .StorageBuffer16BitAccess => 4433u32,
+        .UniformAndStorageBuffer16BitAccess => 4434u32,
+        .StoragePushConstant16 => 4435u32,
+        .StorageInputOutput16 => 4436u32,
+        .DeviceGroup => 4437u32,
+        .MultiView => 4439u32,
+        .VariablePointersStorageBuffer => 4441u32,
+        .VariablePointers => 4442u32,
+        .AtomicStorageOps => 4445u32,
+        .SampleMaskPostDepthCoverage => 4447u32,
+        .RoundingModeRTE => 4467u32,
+        .RayQueryProvisionalKHR => 4471u32,
+        .RayQueryKHR => 4472u32,
+        .RayTracingKHR => 4479u32,
+        .MeshShadingEXT => 5283u32,
+        .ShaderNonUniform => 5301u32,
+        .StorageImageArrayNonUniformIndexing => 5309u32,
+        .UniformTexelBufferArrayNonUniformIndexing => 5311u32,
+        .VulkanMemoryModel => 5345u32,
+        .PhysicalStorageBufferAddresses => 5347u32,
+    }
+}
+
+pub fn Capability.name(v: Capability) -> str {
+    match v {
+        .Matrix => "Matrix",
+        .Shader => "Shader",
+        .Geometry => "Geometry",
+        .Tessellation => "Tessellation",
+        .Addresses => "Addresses",
+        .Linkage => "Linkage",
+        .Kernel => "Kernel",
+        .Vector16 => "Vector16",
+        .Float16Buffer => "Float16Buffer",
+        .Float16 => "Float16",
+        .Float64 => "Float64",
+        .Int64 => "Int64",
+        .Int64Atomics => "Int64Atomics",
+        .ImageBasic => "ImageBasic",
+        .ImageReadWrite => "ImageReadWrite",
+        .ImageMipmap => "ImageMipmap",
+        .Pipes => "Pipes",
+        .Groups => "Groups",
+        .DeviceEnqueue => "DeviceEnqueue",
+        .LiteralSampler => "LiteralSampler",
+        .AtomicStorage => "AtomicStorage",
+        .Int16 => "Int16",
+        .TessellationPointSize => "TessellationPointSize",
+        .GeometryPointSize => "GeometryPointSize",
+        .ImageGatherExtended => "ImageGatherExtended",
+        .StorageImageMultisample => "StorageImageMultisample",
+        .UniformBufferArrayDynamicIndexing => "UniformBufferArrayDynamicIndexing",
+        .SampledImageArrayDynamicIndexing => "SampledImageArrayDynamicIndexing",
+        .StorageBufferArrayDynamicIndexing => "StorageBufferArrayDynamicIndexing",
+        .StorageImageArrayDynamicIndexing => "StorageImageArrayDynamicIndexing",
+        .ClipDistance => "ClipDistance",
+        .CullDistance => "CullDistance",
+        .ImageCubeArray => "ImageCubeArray",
+        .SampleRateShading => "SampleRateShading",
+        .ImageRect => "ImageRect",
+        .SampledRect => "SampledRect",
+        .GenericPointer => "GenericPointer",
+        .Int8 => "Int8",
+        .InputAttachment => "InputAttachment",
+        .SparseResidency => "SparseResidency",
+        .MinLod => "MinLod",
+        .Sampled1D => "Sampled1D",
+        .Image1D => "Image1D",
+        .SampledCubeArray => "SampledCubeArray",
+        .SampledBuffer => "SampledBuffer",
+        .ImageBuffer => "ImageBuffer",
+        .ImageMSArray => "ImageMSArray",
+        .StorageImageExtendedFormats => "StorageImageExtendedFormats",
+        .ImageQuery => "ImageQuery",
+        .DerivativeControl => "DerivativeControl",
+        .InterpolationFunction => "InterpolationFunction",
+        .TransformFeedback => "TransformFeedback",
+        .GeometryStreams => "GeometryStreams",
+        .StorageImageReadWithoutFormat => "StorageImageReadWithoutFormat",
+        .StorageImageWriteWithoutFormat => "StorageImageWriteWithoutFormat",
+        .MultiViewport => "MultiViewport",
+        .SubgroupDispatch => "SubgroupDispatch",
+        .NamedBarrier => "NamedBarrier",
+        .PipeStorage => "PipeStorage",
+        .GroupNonUniform => "GroupNonUniform",
+        .GroupNonUniformVote => "GroupNonUniformVote",
+        .GroupNonUniformArithmetic => "GroupNonUniformArithmetic",
+        .GroupNonUniformBallot => "GroupNonUniformBallot",
+        .GroupNonUniformShuffle => "GroupNonUniformShuffle",
+        .GroupNonUniformShuffleRelative => "GroupNonUniformShuffleRelative",
+        .GroupNonUniformClustered => "GroupNonUniformClustered",
+        .GroupNonUniformQuad => "GroupNonUniformQuad",
+        .ShaderLayer => "ShaderLayer",
+        .ShaderViewportIndex => "ShaderViewportIndex",
+        .FragmentShadingRateKHR => "FragmentShadingRateKHR",
+        .SubgroupBallotKHR => "SubgroupBallotKHR",
+        .StorageBuffer16BitAccess => "StorageBuffer16BitAccess",
+        .UniformAndStorageBuffer16BitAccess => "UniformAndStorageBuffer16BitAccess",
+        .StoragePushConstant16 => "StoragePushConstant16",
+        .StorageInputOutput16 => "StorageInputOutput16",
+        .DeviceGroup => "DeviceGroup",
+        .MultiView => "MultiView",
+        .VariablePointersStorageBuffer => "VariablePointersStorageBuffer",
+        .VariablePointers => "VariablePointers",
+        .AtomicStorageOps => "AtomicStorageOps",
+        .SampleMaskPostDepthCoverage => "SampleMaskPostDepthCoverage",
+        .RoundingModeRTE => "RoundingModeRTE",
+        .RayQueryProvisionalKHR => "RayQueryProvisionalKHR",
+        .RayQueryKHR => "RayQueryKHR",
+        .RayTracingKHR => "RayTracingKHR",
+        .MeshShadingEXT => "MeshShadingEXT",
+        .ShaderNonUniform => "ShaderNonUniform",
+        .StorageImageArrayNonUniformIndexing => "StorageImageArrayNonUniformIndexing",
+        .UniformTexelBufferArrayNonUniformIndexing => "UniformTexelBufferArrayNonUniformIndexing",
+        .VulkanMemoryModel => "VulkanMemoryModel",
+        .PhysicalStorageBufferAddresses => "PhysicalStorageBufferAddresses",
+    }
+}
+
+/// SPIR-V BuiltIn variable decoration operand.
+@derive(Copy, Eq, Show)
+pub enum BuiltIn {
+    Position
+    PointSize
+    ClipDistance
+    CullDistance
+    VertexId
+    InstanceId
+    PrimitiveId
+    InvocationId
+    Layer
+    ViewportIndex
+    TessLevelOuter
+    TessLevelInner
+    TessCoord
+    PatchVertices
+    FragCoord
+    PointCoord
+    FrontFacing
+    SampleId
+    SamplePosition
+    SampleMask
+    FragDepth
+    HelperInvocation
+    NumWorkgroups
+    WorkgroupSize
+    WorkgroupId
+    LocalInvocationId
+    GlobalInvocationId
+    LocalInvocationIndex
+    WorkDim
+    GlobalSize
+    EnqueuedWorkgroupSize
+    GlobalOffset
+    GlobalLinearId
+    SubgroupSize
+    SubgroupMaxSize
+    NumSubgroups
+    NumEnqueuedSubgroups
+    SubgroupId
+    SubgroupLocalInvocationId
+    VertexIndex
+    InstanceIndex
+    SubgroupEqMask
+    SubgroupGeMask
+    SubgroupGtMask
+    SubgroupLeMask
+    SubgroupLtMask
+    BaseVertex
+    BaseInstance
+    DrawIndex
+    DeviceIndex
+    ViewIndex
+    LaunchIdKHR
+    LaunchSizeKHR
+    WorldRayOriginKHR
+    WorldRayDirectionKHR
+    ObjectRayOriginKHR
+    ObjectRayDirectionKHR
+}
+
+pub fn BuiltIn.from_u32(raw: u32) -> Option<BuiltIn> {
+    match raw {
+        0u32 => .Some(.Position),
+        1u32 => .Some(.PointSize),
+        3u32 => .Some(.ClipDistance),
+        4u32 => .Some(.CullDistance),
+        5u32 => .Some(.VertexId),
+        6u32 => .Some(.InstanceId),
+        7u32 => .Some(.PrimitiveId),
+        8u32 => .Some(.InvocationId),
+        9u32 => .Some(.Layer),
+        10u32 => .Some(.ViewportIndex),
+        11u32 => .Some(.TessLevelOuter),
+        12u32 => .Some(.TessLevelInner),
+        13u32 => .Some(.TessCoord),
+        14u32 => .Some(.PatchVertices),
+        15u32 => .Some(.FragCoord),
+        16u32 => .Some(.PointCoord),
+        17u32 => .Some(.FrontFacing),
+        18u32 => .Some(.SampleId),
+        19u32 => .Some(.SamplePosition),
+        20u32 => .Some(.SampleMask),
+        22u32 => .Some(.FragDepth),
+        23u32 => .Some(.HelperInvocation),
+        24u32 => .Some(.NumWorkgroups),
+        25u32 => .Some(.WorkgroupSize),
+        26u32 => .Some(.WorkgroupId),
+        27u32 => .Some(.LocalInvocationId),
+        28u32 => .Some(.GlobalInvocationId),
+        29u32 => .Some(.LocalInvocationIndex),
+        30u32 => .Some(.WorkDim),
+        31u32 => .Some(.GlobalSize),
+        32u32 => .Some(.EnqueuedWorkgroupSize),
+        33u32 => .Some(.GlobalOffset),
+        34u32 => .Some(.GlobalLinearId),
+        36u32 => .Some(.SubgroupSize),
+        37u32 => .Some(.SubgroupMaxSize),
+        38u32 => .Some(.NumSubgroups),
+        39u32 => .Some(.NumEnqueuedSubgroups),
+        40u32 => .Some(.SubgroupId),
+        41u32 => .Some(.SubgroupLocalInvocationId),
+        42u32 => .Some(.VertexIndex),
+        43u32 => .Some(.InstanceIndex),
+        4416u32 => .Some(.SubgroupEqMask),
+        4417u32 => .Some(.SubgroupGeMask),
+        4418u32 => .Some(.SubgroupGtMask),
+        4419u32 => .Some(.SubgroupLeMask),
+        4420u32 => .Some(.SubgroupLtMask),
+        4424u32 => .Some(.BaseVertex),
+        4425u32 => .Some(.BaseInstance),
+        4426u32 => .Some(.DrawIndex),
+        4438u32 => .Some(.DeviceIndex),
+        4440u32 => .Some(.ViewIndex),
+        5319u32 => .Some(.LaunchIdKHR),
+        5320u32 => .Some(.LaunchSizeKHR),
+        5321u32 => .Some(.WorldRayOriginKHR),
+        5322u32 => .Some(.WorldRayDirectionKHR),
+        5323u32 => .Some(.ObjectRayOriginKHR),
+        5324u32 => .Some(.ObjectRayDirectionKHR),
+        _ => .None,
+    }
+}
+
+pub fn BuiltIn.decode(raw: u32) -> BuiltIn fails { SpirvError } {
+    if BuiltIn.from_u32(raw) is .Some(v) {
+        v
+    } else {
+        fail .UnknownEnumValue { kind: ENUM_KIND_BUILT_IN, raw: raw }
+    }
+}
+
+pub fn BuiltIn.to_u32(v: BuiltIn) -> u32 {
+    match v {
+        .Position => 0u32,
+        .PointSize => 1u32,
+        .ClipDistance => 3u32,
+        .CullDistance => 4u32,
+        .VertexId => 5u32,
+        .InstanceId => 6u32,
+        .PrimitiveId => 7u32,
+        .InvocationId => 8u32,
+        .Layer => 9u32,
+        .ViewportIndex => 10u32,
+        .TessLevelOuter => 11u32,
+        .TessLevelInner => 12u32,
+        .TessCoord => 13u32,
+        .PatchVertices => 14u32,
+        .FragCoord => 15u32,
+        .PointCoord => 16u32,
+        .FrontFacing => 17u32,
+        .SampleId => 18u32,
+        .SamplePosition => 19u32,
+        .SampleMask => 20u32,
+        .FragDepth => 22u32,
+        .HelperInvocation => 23u32,
+        .NumWorkgroups => 24u32,
+        .WorkgroupSize => 25u32,
+        .WorkgroupId => 26u32,
+        .LocalInvocationId => 27u32,
+        .GlobalInvocationId => 28u32,
+        .LocalInvocationIndex => 29u32,
+        .WorkDim => 30u32,
+        .GlobalSize => 31u32,
+        .EnqueuedWorkgroupSize => 32u32,
+        .GlobalOffset => 33u32,
+        .GlobalLinearId => 34u32,
+        .SubgroupSize => 36u32,
+        .SubgroupMaxSize => 37u32,
+        .NumSubgroups => 38u32,
+        .NumEnqueuedSubgroups => 39u32,
+        .SubgroupId => 40u32,
+        .SubgroupLocalInvocationId => 41u32,
+        .VertexIndex => 42u32,
+        .InstanceIndex => 43u32,
+        .SubgroupEqMask => 4416u32,
+        .SubgroupGeMask => 4417u32,
+        .SubgroupGtMask => 4418u32,
+        .SubgroupLeMask => 4419u32,
+        .SubgroupLtMask => 4420u32,
+        .BaseVertex => 4424u32,
+        .BaseInstance => 4425u32,
+        .DrawIndex => 4426u32,
+        .DeviceIndex => 4438u32,
+        .ViewIndex => 4440u32,
+        .LaunchIdKHR => 5319u32,
+        .LaunchSizeKHR => 5320u32,
+        .WorldRayOriginKHR => 5321u32,
+        .WorldRayDirectionKHR => 5322u32,
+        .ObjectRayOriginKHR => 5323u32,
+        .ObjectRayDirectionKHR => 5324u32,
+    }
+}
+
+pub fn BuiltIn.name(v: BuiltIn) -> str {
+    match v {
+        .Position => "Position",
+        .PointSize => "PointSize",
+        .ClipDistance => "ClipDistance",
+        .CullDistance => "CullDistance",
+        .VertexId => "VertexId",
+        .InstanceId => "InstanceId",
+        .PrimitiveId => "PrimitiveId",
+        .InvocationId => "InvocationId",
+        .Layer => "Layer",
+        .ViewportIndex => "ViewportIndex",
+        .TessLevelOuter => "TessLevelOuter",
+        .TessLevelInner => "TessLevelInner",
+        .TessCoord => "TessCoord",
+        .PatchVertices => "PatchVertices",
+        .FragCoord => "FragCoord",
+        .PointCoord => "PointCoord",
+        .FrontFacing => "FrontFacing",
+        .SampleId => "SampleId",
+        .SamplePosition => "SamplePosition",
+        .SampleMask => "SampleMask",
+        .FragDepth => "FragDepth",
+        .HelperInvocation => "HelperInvocation",
+        .NumWorkgroups => "NumWorkgroups",
+        .WorkgroupSize => "WorkgroupSize",
+        .WorkgroupId => "WorkgroupId",
+        .LocalInvocationId => "LocalInvocationId",
+        .GlobalInvocationId => "GlobalInvocationId",
+        .LocalInvocationIndex => "LocalInvocationIndex",
+        .WorkDim => "WorkDim",
+        .GlobalSize => "GlobalSize",
+        .EnqueuedWorkgroupSize => "EnqueuedWorkgroupSize",
+        .GlobalOffset => "GlobalOffset",
+        .GlobalLinearId => "GlobalLinearId",
+        .SubgroupSize => "SubgroupSize",
+        .SubgroupMaxSize => "SubgroupMaxSize",
+        .NumSubgroups => "NumSubgroups",
+        .NumEnqueuedSubgroups => "NumEnqueuedSubgroups",
+        .SubgroupId => "SubgroupId",
+        .SubgroupLocalInvocationId => "SubgroupLocalInvocationId",
+        .VertexIndex => "VertexIndex",
+        .InstanceIndex => "InstanceIndex",
+        .SubgroupEqMask => "SubgroupEqMask",
+        .SubgroupGeMask => "SubgroupGeMask",
+        .SubgroupGtMask => "SubgroupGtMask",
+        .SubgroupLeMask => "SubgroupLeMask",
+        .SubgroupLtMask => "SubgroupLtMask",
+        .BaseVertex => "BaseVertex",
+        .BaseInstance => "BaseInstance",
+        .DrawIndex => "DrawIndex",
+        .DeviceIndex => "DeviceIndex",
+        .ViewIndex => "ViewIndex",
+        .LaunchIdKHR => "LaunchIdKHR",
+        .LaunchSizeKHR => "LaunchSizeKHR",
+        .WorldRayOriginKHR => "WorldRayOriginKHR",
+        .WorldRayDirectionKHR => "WorldRayDirectionKHR",
+        .ObjectRayOriginKHR => "ObjectRayOriginKHR",
+        .ObjectRayDirectionKHR => "ObjectRayDirectionKHR",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bitmask Constants (FunctionControl, SelectionControl, LoopControl, MemoryAccess, MemorySemantics)
+// ---------------------------------------------------------------------------
+
+pub const FUNC_CTRL_NONE: u32 = 0x0u32
+pub const FUNC_CTRL_INLINE: u32 = 0x1u32
+pub const FUNC_CTRL_DONT_INLINE: u32 = 0x2u32
+pub const FUNC_CTRL_PURE: u32 = 0x4u32
+pub const FUNC_CTRL_CONST: u32 = 0x8u32
+pub const FUNC_CTRL_OPT_NONE_EXT: u32 = 0x10000u32
+
+pub const SEL_CTRL_NONE: u32 = 0x0u32
+pub const SEL_CTRL_FLATTEN: u32 = 0x1u32
+pub const SEL_CTRL_DONT_FLATTEN: u32 = 0x2u32
+
+pub const LOOP_CTRL_NONE: u32 = 0x0u32
+pub const LOOP_CTRL_UNROLL: u32 = 0x1u32
+pub const LOOP_CTRL_DONT_UNROLL: u32 = 0x2u32
+pub const LOOP_CTRL_DEPENDENCY_INFINITE: u32 = 0x4u32
+pub const LOOP_CTRL_DEPENDENCY_LENGTH: u32 = 0x8u32
+
+pub const MEM_ACCESS_NONE: u32 = 0x0u32
+pub const MEM_ACCESS_VOLATILE: u32 = 0x1u32
+pub const MEM_ACCESS_ALIGNED: u32 = 0x2u32
+pub const MEM_ACCESS_NONTEMPORAL: u32 = 0x4u32
+pub const MEM_ACCESS_MAKE_POINTER_AVAILABLE: u32 = 0x8u32
+pub const MEM_ACCESS_MAKE_POINTER_VISIBLE: u32 = 0x10u32
+pub const MEM_ACCESS_NON_PRIVATE_POINTER: u32 = 0x20u32
+
+pub const MEM_SEM_RELAXED: u32 = 0x0u32
+pub const MEM_SEM_ACQUIRE: u32 = 0x2u32
+pub const MEM_SEM_RELEASE: u32 = 0x4u32
+pub const MEM_SEM_ACQUIRE_RELEASE: u32 = 0x8u32
+pub const MEM_SEM_SEQ_CST: u32 = 0x10u32
+pub const MEM_SEM_UNIFORM_MEMORY: u32 = 0x40u32
+pub const MEM_SEM_SUBGROUP_MEMORY: u32 = 0x80u32
+pub const MEM_SEM_WORKGROUP_MEMORY: u32 = 0x100u32
+pub const MEM_SEM_CROSS_WORKGROUP_MEMORY: u32 = 0x200u32
+pub const MEM_SEM_IMAGE_MEMORY: u32 = 0x800u32
+pub const MEM_SEM_OUTPUT_MEMORY: u32 = 0x1000u32
+
+pub const SCOPE_CROSS_DEVICE: u32 = 0u32
+pub const SCOPE_DEVICE: u32 = 1u32
+pub const SCOPE_WORKGROUP: u32 = 2u32
+pub const SCOPE_SUBGROUP: u32 = 3u32
+pub const SCOPE_INVOCATION: u32 = 4u32

@@ -1,0 +1,771 @@
+/// Zero-allocation Khronos SPIR-V 1.0–1.6 instruction stream views, iterators,
+/// and typed operand decoders over `[u8]` (`SpirvModuleView`, `InstIter`, `InstView`,
+/// `OperandCursor`, `SpirvStringView`) and `[u32]` (`SpirvWordsView`, `WordInstIter`,
+/// `WordInstView`).
+namespace spirv_wire
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation UTF-8 Validator for Big-Endian SPIR-V String Words
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn be_string_byte(words_bytes: [u8], logical_idx: u64) -> u8 {
+    let word_base: u64 = logical_idx & 0xFFFF_FFFF_FFFF_FFFCu64
+    let lane: u64 = logical_idx & 3u64
+    words_bytes[word_base + (3u64 - lane)]
+}
+
+/// Zero-allocation RFC 3629 UTF-8 validation over logical byte order of BE SPIR-V words.
+priv fn validate_utf8_be_words(words_bytes: [u8], byte_len: u64, word_offset: u64) fails { SpirvError } {
+    let i: u64 = 0u64
+    while i < byte_len {
+        let b0: u8 = be_string_byte(words_bytes, i)
+        if b0 < 0x80u8 {
+            i += 1u64
+        } else if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+            if i + 1u64 >= byte_len {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            let b1: u8 = be_string_byte(words_bytes, i + 1u64)
+            if (b1 & 0xC0u8) != 0x80u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            i += 2u64
+        } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+            if i + 2u64 >= byte_len {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            let b1: u8 = be_string_byte(words_bytes, i + 1u64)
+            let b2: u8 = be_string_byte(words_bytes, i + 2u64)
+            if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            if b0 == 0xE0u8 && b1 < 0xA0u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            if b0 == 0xEDu8 && b1 >= 0xA0u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            i += 3u64
+        } else if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+            if i + 3u64 >= byte_len {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            let b1: u8 = be_string_byte(words_bytes, i + 1u64)
+            let b2: u8 = be_string_byte(words_bytes, i + 2u64)
+            let b3: u8 = be_string_byte(words_bytes, i + 3u64)
+            if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            if b0 == 0xF0u8 && b1 < 0x90u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            if b0 == 0xF4u8 && b1 >= 0x90u8 {
+                fail .InvalidUtf8 { word_offset: word_offset }
+            }
+            i += 4u64
+        } else {
+            fail .InvalidUtf8 { word_offset: word_offset }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation SPIR-V Literal String View
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation view of a validated NUL-terminated UTF-8 SPIR-V literal string
+/// padded to a 4-byte word boundary (works for both Little-Endian and Big-Endian).
+@derive(Copy)
+pub struct SpirvStringView {
+    priv raw_words_bytes: [u8]
+    /// Number of UTF-8 content bytes (excluding NUL terminator and zero padding).
+    pub byte_len: u64
+    /// Number of 32-bit SPIR-V words consumed (`(byte_len / 4) + 1`).
+    pub word_len: u64
+    /// Stream byte order of the backing module.
+    pub endianness: Endianness
+}
+
+/// Byte length of the UTF-8 string payload (excluding NUL terminator).
+@inline(always)
+pub fn SpirvStringView.len(s: SpirvStringView) -> u64 {
+    s.byte_len
+}
+
+/// True if the decoded string is empty (`""`, represented on wire as a single `0x00000000` word).
+@inline(always)
+pub fn SpirvStringView.is_empty(s: SpirvStringView) -> bool {
+    s.byte_len == 0u64
+}
+
+/// Number of 32-bit words consumed by this string operand.
+@inline(always)
+pub fn SpirvStringView.word_count(s: SpirvStringView) -> u64 {
+    s.word_len
+}
+
+/// Read the `idx`-th logical UTF-8 byte (`idx < s.byte_len`) with zero allocation.
+@inline(always)
+pub fn SpirvStringView.byte_at(s: SpirvStringView, idx: u64) -> u8 {
+    match s.endianness {
+        .Little => s.raw_words_bytes[idx],
+        .Big => be_string_byte(s.raw_words_bytes, idx),
+    }
+}
+
+/// Direct zero-copy UTF-8 byte slice when the module is Little-Endian; `.None` for Big-Endian.
+@inline(always)
+pub fn SpirvStringView.as_le_bytes(s: SpirvStringView) -> Option<[u8]> from { s } {
+    match s.endianness {
+        .Little => .Some(s.raw_words_bytes[0u64..s.byte_len]),
+        .Big => .None,
+    }
+}
+
+/// Zero-allocation equality check against a `str` (works for both Little-Endian and Big-Endian).
+pub fn SpirvStringView.eq_str(s: SpirvStringView, target: str) -> bool {
+    if s.byte_len != target.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.byte_len {
+        if s.byte_at(i) != target.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Append the decoded UTF-8 bytes of this string directly into a `std.bytes.Bytes` buffer.
+pub fn SpirvStringView.write_into(s: SpirvStringView, mut out: std.bytes.Bytes) {
+    match s.endianness {
+        .Little => out.push_bytes(s.raw_words_bytes[0u64..s.byte_len]),
+        .Big => {
+            let i: u64 = 0u64
+            while i < s.byte_len {
+                out.push_byte(be_string_byte(s.raw_words_bytes, i))
+                i += 1u64
+            }
+        }
+    }
+}
+
+/// Materialize an owned `str` copy (works for both Little-Endian and Big-Endian).
+pub fn SpirvStringView.to_str(s: SpirvStringView) -> str fails { SpirvError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.byte_len)
+    s.write_into(mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => fail .InvalidUtf8 { word_offset: 0u64 },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Byte-Backed Zero-Allocation Module View, Instruction Iterator & Operand Cursor
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation view over a complete SPIR-V 1.0–1.6 binary module (`[u8]`).
+@derive(Copy)
+pub struct SpirvModuleView {
+    /// Parsed and validated 5-word SPIR-V header (including detected endianness).
+    pub header: SpirvHeader
+    priv bytes: [u8]
+}
+
+/// Parse a `SpirvModuleView` from raw bytes with zero heap allocation.
+///
+/// Validates header magic (LE or BE), length alignment (`% 4 == 0`), version `1.0`..`1.6`,
+/// and `schema == 0`. Instructions are streamed lazily via `instructions()`.
+pub fn SpirvModuleView.parse(bytes: [u8]) -> SpirvModuleView from { bytes } fails { SpirvError } {
+    let header: SpirvHeader = SpirvHeader.parse_bytes(bytes)?
+    SpirvModuleView {
+        header: header,
+        bytes: bytes,
+    }
+}
+
+/// Total number of 32-bit SPIR-V words in the module (including the 5-word header).
+@inline(always)
+pub fn SpirvModuleView.total_words(v: SpirvModuleView) -> u64 {
+    v.bytes.len() >> 2u64
+}
+
+/// Number of 32-bit instruction-stream words following the 5-word header.
+@inline(always)
+pub fn SpirvModuleView.body_words(v: SpirvModuleView) -> u64 {
+    (v.bytes.len() >> 2u64) - SPIRV_HEADER_WORDS
+}
+
+/// Raw underlying byte slice of the module.
+@inline(always)
+pub fn SpirvModuleView.raw_bytes(v: SpirvModuleView) -> [u8] from { v } {
+    v.bytes
+}
+
+/// Read the `word_idx`-th 32-bit word of the module respecting detected endianness.
+pub fn SpirvModuleView.word_at(v: SpirvModuleView, word_idx: u64) -> u32 fails { SpirvError } {
+    let total: u64 = v.total_words()
+    if word_idx >= total {
+        fail .Truncated { needed: (word_idx + 1u64) * 4u64, available: v.bytes.len() }
+    }
+    load_word_bytes(v.bytes, word_idx << 2u64, v.header.endianness)
+}
+
+/// Return a zero-allocation iterator over every instruction in the module.
+@inline(always)
+pub fn SpirvModuleView.instructions(v: SpirvModuleView) -> InstIter from { v } {
+    InstIter {
+        bytes: v.bytes,
+        endianness: v.header.endianness,
+        word_pos: SPIRV_HEADER_WORDS,
+        total_words: v.bytes.len() >> 2u64,
+    }
+}
+
+/// Zero-allocation iterator over instructions in a `SpirvModuleView`.
+@derive(Copy)
+pub struct InstIter {
+    priv bytes: [u8]
+    priv endianness: Endianness
+    priv word_pos: u64
+    priv total_words: u64
+}
+
+/// Remaining unread 32-bit words in the instruction stream.
+@inline(always)
+pub fn InstIter.remaining_words(it: InstIter) -> u64 {
+    it.total_words - it.word_pos
+}
+
+/// Current absolute 32-bit word offset from the start of the module.
+@inline(always)
+pub fn InstIter.word_offset(it: InstIter) -> u64 {
+    it.word_pos
+}
+
+/// Decode the next SPIR-V instruction with strict `word_count >= 1` and anti-OOB validation.
+@inline(always)
+pub fn InstIter.next(mut it: InstIter) -> Option<InstView> from { it } fails { SpirvError } {
+    if it.word_pos >= it.total_words {
+        return .None
+    }
+    let off: u64 = it.word_pos
+    let w0: u32 = load_word_bytes(it.bytes, off << 2u64, it.endianness)
+    let wc: u16 = (w0 >> 16u32).to_u16()
+    let opcode: u16 = (w0 & 0xFFFFu32).to_u16()
+    if wc == 0u16 {
+        fail .ZeroWordCount { word_offset: off }
+    }
+    let wc64: u64 = wc.to_u64()
+    let avail: u64 = it.total_words - off
+    if wc64 > avail {
+        fail .InstructionTruncated {
+            word_offset: off,
+            word_count: wc,
+            available_words: avail,
+        }
+    }
+    let start_b: u64 = off << 2u64
+    let end_b: u64 = (off + wc64) << 2u64
+    it.word_pos = off + wc64
+    .Some(InstView {
+        opcode: opcode,
+        word_count: wc,
+        word_offset: off,
+        endianness: it.endianness,
+        bytes: it.bytes[start_b..end_b],
+    })
+}
+
+/// Zero-allocation view of a single decoded SPIR-V instruction (`word_count >= 1`).
+@derive(Copy)
+pub struct InstView {
+    /// 16-bit SPIR-V opcode (`word0 & 0xFFFF`).
+    pub opcode: u16
+    /// Total 32-bit word count of this instruction (`word0 >> 16`, guaranteed `>= 1`).
+    pub word_count: u16
+    /// Absolute 32-bit word offset of this instruction within the module.
+    pub word_offset: u64
+    /// Byte order of the backing module.
+    pub endianness: Endianness
+    priv bytes: [u8]
+}
+
+/// O(1) opcode metadata (`known`, `has_result_type`, `has_result_id`, `is_terminator`, `section_tag`).
+@inline(always)
+pub fn InstView.info(inst: InstView) -> OpcodeInfo {
+    lookup_opcode_info(inst.opcode)
+}
+
+/// Official Khronos mnemonic for this instruction (e.g. `"OpFAdd"`).
+@inline(always)
+pub fn InstView.name(inst: InstView) -> str {
+    opcode_name(inst.opcode)
+}
+
+/// Read the `idx`-th 32-bit word of this instruction (`0` = opcode/word_count header word).
+@inline(always)
+pub fn InstView.word_at(inst: InstView, idx: u64) -> u32 fails { SpirvError } {
+    let wc: u64 = inst.word_count.to_u64()
+    if idx >= wc {
+        fail .OperandOutOfBounds { index: idx, count: wc }
+    }
+    load_word_bytes(inst.bytes, idx << 2u64, inst.endianness)
+}
+
+/// Optional `Result Type` ID (word 1) if this opcode carries `IdResultType`.
+@inline(always)
+pub fn InstView.result_type(inst: InstView) -> Option<u32> {
+    let f: u8 = opcode_flags_raw(inst.opcode)
+    if (f & OP_FLAG_HAS_RESULT_TYPE) == 0u8 {
+        return .None
+    }
+    if inst.word_count < 2u16 {
+        return .None
+    }
+    .Some(load_word_bytes(inst.bytes, 4u64, inst.endianness))
+}
+
+/// Optional `Result <id>` (word 1 if no result type, word 2 if result type present).
+@inline(always)
+pub fn InstView.result_id(inst: InstView) -> Option<u32> {
+    let f: u8 = opcode_flags_raw(inst.opcode)
+    if (f & OP_FLAG_HAS_RESULT_ID) == 0u8 {
+        return .None
+    }
+    let slot: u64 = if (f & OP_FLAG_HAS_RESULT_TYPE) != 0u8 { 2u64 } else { 1u64 }
+    if inst.word_count.to_u64() <= slot {
+        return .None
+    }
+    .Some(load_word_bytes(inst.bytes, slot << 2u64, inst.endianness))
+}
+
+/// Word index inside this instruction where non-result operands begin (`1`, `2`, or `3`).
+@inline(always)
+pub fn InstView.operand_start(inst: InstView) -> u64 {
+    let f: u8 = opcode_flags_raw(inst.opcode)
+    let start: u64 = 1u64
+    if (f & OP_FLAG_HAS_RESULT_TYPE) != 0u8 {
+        start += 1u64
+    }
+    if (f & OP_FLAG_HAS_RESULT_ID) != 0u8 {
+        start += 1u64
+    }
+    let wc: u64 = inst.word_count.to_u64()
+    if start > wc { wc } else { start }
+}
+
+/// Number of raw 32-bit operand words following header, optional `result_type`, and optional `result_id`.
+@inline(always)
+pub fn InstView.operand_word_count(inst: InstView) -> u64 {
+    inst.word_count.to_u64() - inst.operand_start()
+}
+
+/// Read the `op_idx`-th raw operand word (`0` = first word after `result_type` and `result_id`).
+@inline(always)
+pub fn InstView.operand_word(inst: InstView, op_idx: u64) -> u32 fails { SpirvError } {
+    let start: u64 = inst.operand_start()
+    let count: u64 = inst.word_count.to_u64() - start
+    if op_idx >= count {
+        fail .OperandOutOfBounds { index: op_idx, count: count }
+    }
+    load_word_bytes(inst.bytes, (start + op_idx) << 2u64, inst.endianness)
+}
+
+/// Create a zero-allocation `OperandCursor` starting at the first operand after `result_type`/`result_id`.
+@inline(always)
+pub fn InstView.operands(inst: InstView) -> OperandCursor from { inst } {
+    OperandCursor {
+        bytes: inst.bytes,
+        endianness: inst.endianness,
+        inst_word_offset: inst.word_offset,
+        pos: inst.operand_start(),
+        end: inst.word_count.to_u64(),
+    }
+}
+
+/// Stateful zero-allocation cursor decoding typed operands from an `InstView`.
+@derive(Copy)
+pub struct OperandCursor {
+    priv bytes: [u8]
+    priv endianness: Endianness
+    priv inst_word_offset: u64
+    priv pos: u64
+    priv end: u64
+}
+
+/// Remaining unread operand words in this instruction.
+@inline(always)
+pub fn OperandCursor.remaining_words(c: OperandCursor) -> u64 {
+    c.end - c.pos
+}
+
+/// True if all operand words of this instruction have been consumed.
+@inline(always)
+pub fn OperandCursor.is_empty(c: OperandCursor) -> bool {
+    c.pos >= c.end
+}
+
+/// Decode the next raw 32-bit SPIR-V word.
+@inline(always)
+pub fn OperandCursor.next_word(mut c: OperandCursor) -> u32 fails { SpirvError } {
+    if c.pos >= c.end {
+        fail .OperandOutOfBounds { index: c.pos, count: c.end }
+    }
+    let w: u32 = load_word_bytes(c.bytes, c.pos << 2u64, c.endianness)
+    c.pos += 1u64
+    w
+}
+
+/// Decode the next SPIR-V ID reference word.
+@inline(always)
+pub fn OperandCursor.next_id(mut c: OperandCursor) -> u32 fails { SpirvError } {
+    c.next_word()?
+}
+
+/// Decode the next 32-bit unsigned integer literal.
+@inline(always)
+pub fn OperandCursor.next_u32(mut c: OperandCursor) -> u32 fails { SpirvError } {
+    c.next_word()?
+}
+
+/// Decode the next 32-bit two's-complement signed integer literal.
+@inline(always)
+pub fn OperandCursor.next_i32(mut c: OperandCursor) -> i32 fails { SpirvError } {
+    c.next_word()?.to_i32()
+}
+
+/// Decode the next 64-bit unsigned integer literal (SPIR-V low word first, then high word).
+@inline(always)
+pub fn OperandCursor.next_u64(mut c: OperandCursor) -> u64 fails { SpirvError } {
+    if c.end - c.pos < 2u64 {
+        fail .OperandOutOfBounds { index: c.pos + 1u64, count: c.end }
+    }
+    let lo: u64 = load_word_bytes(c.bytes, c.pos << 2u64, c.endianness).to_u64()
+    let hi: u64 = load_word_bytes(c.bytes, (c.pos + 1u64) << 2u64, c.endianness).to_u64()
+    c.pos += 2u64
+    (hi << 32u64) | lo
+}
+
+/// Decode the next 64-bit two's-complement signed integer literal.
+@inline(always)
+pub fn OperandCursor.next_i64(mut c: OperandCursor) -> i64 fails { SpirvError } {
+    c.next_u64()?.to_i64()
+}
+
+/// Decode the next IEEE-754 32-bit float literal from its raw bit pattern.
+@inline(always)
+pub fn OperandCursor.next_f32(mut c: OperandCursor) -> f32 fails { SpirvError } {
+    std.f32.from_bits(c.next_word()?)
+}
+
+/// Decode the next IEEE-754 64-bit float literal from its two-word bit pattern.
+@inline(always)
+pub fn OperandCursor.next_f64(mut c: OperandCursor) -> f64 fails { SpirvError } {
+    std.f64.from_bits(c.next_u64()?)
+}
+
+/// Decode a zero-allocation NUL-terminated, 4-byte-word-padded UTF-8 SPIR-V literal string.
+///
+/// Validates:
+/// - NUL (`0x00`) terminator present within the remaining instruction words
+/// - All trailing padding bytes in the terminating 4-byte word are `0x00`
+/// - Content bytes preceding NUL are valid RFC 3629 UTF-8 (in both LE and BE streams)
+pub fn OperandCursor.next_string(mut c: OperandCursor) -> SpirvStringView from { c } fails { SpirvError } {
+    let rem_words: u64 = c.end - c.pos
+    let woff: u64 = c.inst_word_offset + c.pos
+    if rem_words == 0u64 {
+        fail .UnterminatedString { word_offset: woff }
+    }
+    let start_b: u64 = c.pos << 2u64
+    let end_b: u64 = c.end << 2u64
+    let slice: [u8] = c.bytes[start_b..end_b]
+    let max_b: u64 = slice.len()
+
+    match c.endianness {
+        .Little => {
+            let nul_pos: u64 = 0u64
+            let found: bool = false
+            while nul_pos < max_b {
+                if slice[nul_pos] == 0u8 {
+                    found = true
+                    break
+                }
+                nul_pos += 1u64
+            }
+            if !found {
+                fail .UnterminatedString { word_offset: woff }
+            }
+            let consumed_words: u64 = (nul_pos >> 2u64) + 1u64
+            let consumed_bytes: u64 = consumed_words << 2u64
+            // All trailing bytes after NUL in the final word must be zero.
+            let pad_i: u64 = nul_pos + 1u64
+            while pad_i < consumed_bytes {
+                if slice[pad_i] != 0u8 {
+                    fail .InvalidStringPadding { word_offset: woff + (consumed_words - 1u64) }
+                }
+                pad_i += 1u64
+            }
+            std.bytes.validate_utf8(slice[0u64..nul_pos]) catch {
+                std.Malformed { .. } => fail .InvalidUtf8 { word_offset: woff },
+            }
+            c.pos += consumed_words
+            SpirvStringView {
+                raw_words_bytes: slice[0u64..consumed_bytes],
+                byte_len: nul_pos,
+                word_len: consumed_words,
+                endianness: .Little,
+            }
+        }
+        .Big => {
+            let nul_pos: u64 = 0u64
+            let found: bool = false
+            while nul_pos < max_b {
+                if be_string_byte(slice, nul_pos) == 0u8 {
+                    found = true
+                    break
+                }
+                nul_pos += 1u64
+            }
+            if !found {
+                fail .UnterminatedString { word_offset: woff }
+            }
+            let consumed_words: u64 = (nul_pos >> 2u64) + 1u64
+            let consumed_bytes: u64 = consumed_words << 2u64
+            let pad_i: u64 = nul_pos + 1u64
+            while pad_i < consumed_bytes {
+                if be_string_byte(slice, pad_i) != 0u8 {
+                    fail .InvalidStringPadding { word_offset: woff + (consumed_words - 1u64) }
+                }
+                pad_i += 1u64
+            }
+            validate_utf8_be_words(slice, nul_pos, woff)?
+            c.pos += consumed_words
+            SpirvStringView {
+                raw_words_bytes: slice[0u64..consumed_bytes],
+                byte_len: nul_pos,
+                word_len: consumed_words,
+                endianness: .Big,
+            }
+        }
+    }
+}
+
+/// Decode a `SourceLanguage` enum operand.
+@inline(always)
+pub fn OperandCursor.next_source_language(mut c: OperandCursor) -> SourceLanguage fails { SpirvError } {
+    SourceLanguage.decode(c.next_word()?)?
+}
+
+/// Decode an `ExecutionModel` enum operand.
+@inline(always)
+pub fn OperandCursor.next_execution_model(mut c: OperandCursor) -> ExecutionModel fails { SpirvError } {
+    ExecutionModel.decode(c.next_word()?)?
+}
+
+/// Decode an `AddressingModel` enum operand.
+@inline(always)
+pub fn OperandCursor.next_addressing_model(mut c: OperandCursor) -> AddressingModel fails { SpirvError } {
+    AddressingModel.decode(c.next_word()?)?
+}
+
+/// Decode a `MemoryModel` enum operand.
+@inline(always)
+pub fn OperandCursor.next_memory_model(mut c: OperandCursor) -> MemoryModel fails { SpirvError } {
+    MemoryModel.decode(c.next_word()?)?
+}
+
+/// Decode an `ExecutionMode` enum operand.
+@inline(always)
+pub fn OperandCursor.next_execution_mode(mut c: OperandCursor) -> ExecutionMode fails { SpirvError } {
+    ExecutionMode.decode(c.next_word()?)?
+}
+
+/// Decode a `StorageClass` enum operand.
+@inline(always)
+pub fn OperandCursor.next_storage_class(mut c: OperandCursor) -> StorageClass fails { SpirvError } {
+    StorageClass.decode(c.next_word()?)?
+}
+
+/// Decode a `Dim` enum operand.
+@inline(always)
+pub fn OperandCursor.next_dim(mut c: OperandCursor) -> Dim fails { SpirvError } {
+    Dim.decode(c.next_word()?)?
+}
+
+/// Decode an `ImageFormat` enum operand.
+@inline(always)
+pub fn OperandCursor.next_image_format(mut c: OperandCursor) -> ImageFormat fails { SpirvError } {
+    ImageFormat.decode(c.next_word()?)?
+}
+
+/// Decode a `Decoration` enum operand.
+@inline(always)
+pub fn OperandCursor.next_decoration(mut c: OperandCursor) -> Decoration fails { SpirvError } {
+    Decoration.decode(c.next_word()?)?
+}
+
+/// Decode a `Capability` enum operand.
+@inline(always)
+pub fn OperandCursor.next_capability(mut c: OperandCursor) -> Capability fails { SpirvError } {
+    Capability.decode(c.next_word()?)?
+}
+
+/// Decode a `BuiltIn` enum operand.
+@inline(always)
+pub fn OperandCursor.next_built_in(mut c: OperandCursor) -> BuiltIn fails { SpirvError } {
+    BuiltIn.decode(c.next_word()?)?
+}
+
+// ---------------------------------------------------------------------------
+// Word-Backed (`[u32]`) Zero-Allocation Module View & Instruction Iterator
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation view over a SPIR-V 1.0–1.6 module already represented as `[u32]` words.
+@derive(Copy)
+pub struct SpirvWordsView {
+    pub header: SpirvHeader
+    priv words: [u32]
+}
+
+/// Parse a `SpirvWordsView` from a `[u32]` word slice with zero heap allocation.
+pub fn SpirvWordsView.parse(words: [u32]) -> SpirvWordsView from { words } fails { SpirvError } {
+    let header: SpirvHeader = SpirvHeader.parse_words(words)?
+    SpirvWordsView {
+        header: header,
+        words: words,
+    }
+}
+
+/// Total number of 32-bit words in this view.
+@inline(always)
+pub fn SpirvWordsView.total_words(v: SpirvWordsView) -> u64 {
+    v.words.len()
+}
+
+/// Return a zero-allocation iterator over every instruction in this `[u32]` module view.
+@inline(always)
+pub fn SpirvWordsView.instructions(v: SpirvWordsView) -> WordInstIter from { v } {
+    WordInstIter {
+        words: v.words,
+        endianness: v.header.endianness,
+        word_pos: SPIRV_HEADER_WORDS,
+    }
+}
+
+/// Zero-allocation iterator over instructions in a `[u32]` `SpirvWordsView`.
+@derive(Copy)
+pub struct WordInstIter {
+    priv words: [u32]
+    priv endianness: Endianness
+    priv word_pos: u64
+}
+
+/// Decode the next instruction from the `[u32]` word stream.
+@inline(always)
+pub fn WordInstIter.next(mut it: WordInstIter) -> Option<WordInstView> from { it } fails { SpirvError } {
+    let total: u64 = it.words.len()
+    if it.word_pos >= total {
+        return .None
+    }
+    let off: u64 = it.word_pos
+    let w0: u32 = normalize_word(it.words[off], it.endianness)
+    let wc: u16 = (w0 >> 16u32).to_u16()
+    let opcode: u16 = (w0 & 0xFFFFu32).to_u16()
+    if wc == 0u16 {
+        fail .ZeroWordCount { word_offset: off }
+    }
+    let wc64: u64 = wc.to_u64()
+    let avail: u64 = total - off
+    if wc64 > avail {
+        fail .InstructionTruncated {
+            word_offset: off,
+            word_count: wc,
+            available_words: avail,
+        }
+    }
+    it.word_pos = off + wc64
+    .Some(WordInstView {
+        opcode: opcode,
+        word_count: wc,
+        word_offset: off,
+        endianness: it.endianness,
+        words: it.words[off..off + wc64],
+    })
+}
+
+/// Zero-allocation view of a single SPIR-V instruction backed by `[u32]`.
+@derive(Copy)
+pub struct WordInstView {
+    pub opcode: u16
+    pub word_count: u16
+    pub word_offset: u64
+    pub endianness: Endianness
+    priv words: [u32]
+}
+
+@inline(always)
+pub fn WordInstView.info(inst: WordInstView) -> OpcodeInfo {
+    lookup_opcode_info(inst.opcode)
+}
+
+@inline(always)
+pub fn WordInstView.word_at(inst: WordInstView, idx: u64) -> u32 fails { SpirvError } {
+    let wc: u64 = inst.word_count.to_u64()
+    if idx >= wc {
+        fail .OperandOutOfBounds { index: idx, count: wc }
+    }
+    normalize_word(inst.words[idx], inst.endianness)
+}
+
+@inline(always)
+pub fn WordInstView.result_type(inst: WordInstView) -> Option<u32> {
+    let f: u8 = opcode_flags_raw(inst.opcode)
+    if (f & OP_FLAG_HAS_RESULT_TYPE) == 0u8 || inst.word_count < 2u16 {
+        return .None
+    }
+    .Some(normalize_word(inst.words[1u64], inst.endianness))
+}
+
+@inline(always)
+pub fn WordInstView.result_id(inst: WordInstView) -> Option<u32> {
+    let f: u8 = opcode_flags_raw(inst.opcode)
+    if (f & OP_FLAG_HAS_RESULT_ID) == 0u8 {
+        return .None
+    }
+    let slot: u64 = if (f & OP_FLAG_HAS_RESULT_TYPE) != 0u8 { 2u64 } else { 1u64 }
+    if inst.word_count.to_u64() <= slot {
+        return .None
+    }
+    .Some(normalize_word(inst.words[slot], inst.endianness))
+}
+
+@inline(always)
+pub fn WordInstView.operand_start(inst: WordInstView) -> u64 {
+    let f: u8 = opcode_flags_raw(inst.opcode)
+    let start: u64 = 1u64
+    if (f & OP_FLAG_HAS_RESULT_TYPE) != 0u8 {
+        start += 1u64
+    }
+    if (f & OP_FLAG_HAS_RESULT_ID) != 0u8 {
+        start += 1u64
+    }
+    let wc: u64 = inst.word_count.to_u64()
+    if start > wc { wc } else { start }
+}
+
+@inline(always)
+pub fn WordInstView.operand_word_count(inst: WordInstView) -> u64 {
+    inst.word_count.to_u64() - inst.operand_start()
+}
+
+@inline(always)
+pub fn WordInstView.operand_word(inst: WordInstView, op_idx: u64) -> u32 fails { SpirvError } {
+    let start: u64 = inst.operand_start()
+    let count: u64 = inst.word_count.to_u64() - start
+    if op_idx >= count {
+        fail .OperandOutOfBounds { index: op_idx, count: count }
+    }
+    normalize_word(inst.words[start + op_idx], inst.endianness)
+}

@@ -1,0 +1,1079 @@
+/// Canonical Khronos SPIR-V 1.0–1.6 binary module builder / assembler (`SpirvBuilder`).
+///
+/// Organizes instructions into per-section buffers so callers can emit declarations,
+/// debug names, annotations, types, constants, globals, and functions in natural order
+/// while automatically assembling strict §2.4 canonical layout with exact `bound`
+/// calculation — 100% readable by `rspirv`, Vulkan drivers, and `spirv-val`.
+namespace spirv_wire
+
+/// Pack a SPIR-V instruction header word: `(word_count << 16) | opcode`.
+@inline(always)
+pub fn pack_inst_word(word_count: u16, opcode: u16) -> u32 {
+    (word_count.to_u32() << 16u32) | opcode.to_u32()
+}
+
+/// Compute the number of 32-bit SPIR-V words required to encode `s` as a NUL-terminated,
+/// 4-byte-word-padded UTF-8 literal string.
+@inline(always)
+pub fn spirv_string_word_len(s: str) -> u64 {
+    (s.len() >> 2u64) + 1u64
+}
+
+/// Append a NUL-terminated UTF-8 string packed into little-endian 32-bit SPIR-V words.
+pub fn push_spirv_string_words(mut out: Vec<u32>, s: str) {
+    let n: u64 = s.len()
+    let full_words: u64 = n >> 2u64
+    let i: u64 = 0u64
+    while i < full_words {
+        let base: u64 = i << 2u64
+        let b0: u32 = s.byte(base).to_u32()
+        let b1: u32 = s.byte(base + 1u64).to_u32()
+        let b2: u32 = s.byte(base + 2u64).to_u32()
+        let b3: u32 = s.byte(base + 3u64).to_u32()
+        out.push(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+        i += 1u64
+    }
+    let rem_start: u64 = full_words << 2u64
+    let rem: u64 = n - rem_start
+    let last: u32 = 0u32
+    if rem >= 1u64 {
+        last = last | s.byte(rem_start).to_u32()
+    }
+    if rem >= 2u64 {
+        last = last | (s.byte(rem_start + 1u64).to_u32() << 8u32)
+    }
+    if rem >= 3u64 {
+        last = last | (s.byte(rem_start + 2u64).to_u32() << 16u32)
+    }
+    out.push(last)
+}
+
+/// Canonical section-ordered SPIR-V 1.0–1.6 binary module builder.
+pub struct SpirvBuilder {
+    pub version_major: u8
+    pub version_minor: u8
+    pub generator_magic: u32
+    priv next_id: u32
+    priv in_function: bool
+    priv in_block: bool
+    priv capabilities: Vec<u32>
+    priv extensions: Vec<u32>
+    priv ext_inst_imports: Vec<u32>
+    priv memory_model: Vec<u32>
+    priv entry_points: Vec<u32>
+    priv execution_modes: Vec<u32>
+    priv debug_sources: Vec<u32>
+    priv debug_names: Vec<u32>
+    priv debug_processed: Vec<u32>
+    priv annotations: Vec<u32>
+    priv types_globals: Vec<u32>
+    priv functions: Vec<u32>
+}
+
+/// Create a new SPIR-V 1.5 module builder (`generator = GENERATOR_RSPIRV`).
+pub fn SpirvBuilder.new() -> SpirvBuilder {
+    SpirvBuilder {
+        version_major: 1u8,
+        version_minor: 5u8,
+        generator_magic: GENERATOR_RSPIRV,
+        next_id: 1u32,
+        in_function: false,
+        in_block: false,
+        capabilities: [],
+        extensions: [],
+        ext_inst_imports: [],
+        memory_model: [],
+        entry_points: [],
+        execution_modes: [],
+        debug_sources: [],
+        debug_names: [],
+        debug_processed: [],
+        annotations: [],
+        types_globals: [],
+        functions: [],
+    }
+}
+
+/// Create a new builder targeting an explicit SPIR-V `1.0`..`1.6` version and generator magic.
+pub fn SpirvBuilder.with_version(
+    major: u8,
+    minor: u8,
+    generator_magic: u32,
+) -> SpirvBuilder fails { SpirvError } {
+    if major != 1u8 || minor > 6u8 {
+        fail .UnsupportedVersion {
+            major: major,
+            minor: minor,
+            raw: version_word_from(major, minor),
+        }
+    }
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.version_major = major
+    b.version_minor = minor
+    b.generator_magic = generator_magic
+    b
+}
+
+/// Allocate the next fresh SSA `<id>` (`1, 2, 3, ...`) and advance the automatic `bound`.
+@inline(always)
+pub fn SpirvBuilder.alloc_id(mut b: SpirvBuilder) -> u32 {
+    let id: u32 = b.next_id
+    b.next_id = id + 1u32
+    id
+}
+
+/// Exclusive upper bound (`next_id`) that will be written into the SPIR-V module header.
+@inline(always)
+pub fn SpirvBuilder.current_bound(b: SpirvBuilder) -> u32 {
+    b.next_id
+}
+
+priv fn checked_wc(total_words: u64) -> u16 fails { SpirvError } {
+    if total_words == 0u64 || total_words > 65535u64 {
+        fail .WordCountOverflow { words: total_words }
+    }
+    total_words.to_u16()
+}
+
+priv fn push_slice_u32(mut dst: Vec<u32>, src: [u32]) {
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        dst.push(src[i])
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sections 1–8: Capabilities, Extensions, Imports, MemoryModel, EntryPoints,
+// ExecutionModes, Debug, Annotations
+// ---------------------------------------------------------------------------
+
+/// Emit `OpCapability <cap>`.
+pub fn SpirvBuilder.capability(mut b: SpirvBuilder, cap: Capability) {
+    b.capabilities.push(pack_inst_word(2u16, OP_CAPABILITY))
+    b.capabilities.push(cap.to_u32())
+}
+
+/// Emit `OpExtension "<name>"`.
+pub fn SpirvBuilder.extension(mut b: SpirvBuilder, name: str) fails { SpirvError } {
+    let wc: u16 = checked_wc(1u64 + spirv_string_word_len(name))?
+    b.extensions.push(pack_inst_word(wc, OP_EXTENSION))
+    push_spirv_string_words(mut b.extensions, name)
+}
+
+/// Emit `%id = OpExtInstImport "<name>"` (e.g. `"GLSL.std.450"`) and return its ID.
+pub fn SpirvBuilder.ext_inst_import(mut b: SpirvBuilder, name: str) -> u32 fails { SpirvError } {
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(2u64 + spirv_string_word_len(name))?
+    b.ext_inst_imports.push(pack_inst_word(wc, OP_EXT_INST_IMPORT))
+    b.ext_inst_imports.push(id)
+    push_spirv_string_words(mut b.ext_inst_imports, name)
+    id
+}
+
+/// Set (or replace) `OpMemoryModel <addr> <mem>`.
+pub fn SpirvBuilder.memory_model(mut b: SpirvBuilder, addr: AddressingModel, mem: MemoryModel) {
+    b.memory_model.clear()
+    b.memory_model.push(pack_inst_word(3u16, OP_MEMORY_MODEL))
+    b.memory_model.push(addr.to_u32())
+    b.memory_model.push(mem.to_u32())
+}
+
+/// Emit `OpEntryPoint <model> %func "<name>" %iface...`.
+pub fn SpirvBuilder.entry_point(
+    mut b: SpirvBuilder,
+    model: ExecutionModel,
+    func_id: u32,
+    name: str,
+    interfaces: [u32],
+) fails { SpirvError } {
+    let wc: u16 = checked_wc(3u64 + spirv_string_word_len(name) + interfaces.len())?
+    b.entry_points.push(pack_inst_word(wc, OP_ENTRY_POINT))
+    b.entry_points.push(model.to_u32())
+    b.entry_points.push(func_id)
+    push_spirv_string_words(mut b.entry_points, name)
+    push_slice_u32(mut b.entry_points, interfaces)
+}
+
+/// Emit `OpExecutionMode %func <mode> <literals...>`.
+pub fn SpirvBuilder.execution_mode(
+    mut b: SpirvBuilder,
+    func_id: u32,
+    mode: ExecutionMode,
+    literals: [u32],
+) fails { SpirvError } {
+    let wc: u16 = checked_wc(3u64 + literals.len())?
+    b.execution_modes.push(pack_inst_word(wc, OP_EXECUTION_MODE))
+    b.execution_modes.push(func_id)
+    b.execution_modes.push(mode.to_u32())
+    push_slice_u32(mut b.execution_modes, literals)
+}
+
+/// Emit `OpSource <lang> <version>`.
+pub fn SpirvBuilder.source(mut b: SpirvBuilder, lang: SourceLanguage, version: u32) {
+    b.debug_sources.push(pack_inst_word(3u16, OP_SOURCE))
+    b.debug_sources.push(lang.to_u32())
+    b.debug_sources.push(version)
+}
+
+/// Emit `%id = OpString "<text>"` and return its ID.
+pub fn SpirvBuilder.string(mut b: SpirvBuilder, text: str) -> u32 fails { SpirvError } {
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(2u64 + spirv_string_word_len(text))?
+    b.debug_sources.push(pack_inst_word(wc, OP_STRING))
+    b.debug_sources.push(id)
+    push_spirv_string_words(mut b.debug_sources, text)
+    id
+}
+
+/// Emit `OpName %target "<text>"`.
+pub fn SpirvBuilder.name(mut b: SpirvBuilder, target_id: u32, text: str) fails { SpirvError } {
+    let wc: u16 = checked_wc(2u64 + spirv_string_word_len(text))?
+    b.debug_names.push(pack_inst_word(wc, OP_NAME))
+    b.debug_names.push(target_id)
+    push_spirv_string_words(mut b.debug_names, text)
+}
+
+/// Emit `OpMemberName %struct_type <member_idx> "<text>"`.
+pub fn SpirvBuilder.member_name(
+    mut b: SpirvBuilder,
+    struct_type_id: u32,
+    member_idx: u32,
+    text: str,
+) fails { SpirvError } {
+    let wc: u16 = checked_wc(3u64 + spirv_string_word_len(text))?
+    b.debug_names.push(pack_inst_word(wc, OP_MEMBER_NAME))
+    b.debug_names.push(struct_type_id)
+    b.debug_names.push(member_idx)
+    push_spirv_string_words(mut b.debug_names, text)
+}
+
+/// Emit `OpModuleProcessed "<text>"`.
+pub fn SpirvBuilder.module_processed(mut b: SpirvBuilder, text: str) fails { SpirvError } {
+    let wc: u16 = checked_wc(1u64 + spirv_string_word_len(text))?
+    b.debug_processed.push(pack_inst_word(wc, OP_MODULE_PROCESSED))
+    push_spirv_string_words(mut b.debug_processed, text)
+}
+
+/// Emit `OpDecorate %target <dec> <operands...>`.
+pub fn SpirvBuilder.decorate(
+    mut b: SpirvBuilder,
+    target_id: u32,
+    dec: Decoration,
+    operands: [u32],
+) fails { SpirvError } {
+    let wc: u16 = checked_wc(3u64 + operands.len())?
+    b.annotations.push(pack_inst_word(wc, OP_DECORATE))
+    b.annotations.push(target_id)
+    b.annotations.push(dec.to_u32())
+    push_slice_u32(mut b.annotations, operands)
+}
+
+/// Emit `OpMemberDecorate %struct_type <member_idx> <dec> <operands...>`.
+pub fn SpirvBuilder.member_decorate(
+    mut b: SpirvBuilder,
+    struct_type_id: u32,
+    member_idx: u32,
+    dec: Decoration,
+    operands: [u32],
+) fails { SpirvError } {
+    let wc: u16 = checked_wc(4u64 + operands.len())?
+    b.annotations.push(pack_inst_word(wc, OP_MEMBER_DECORATE))
+    b.annotations.push(struct_type_id)
+    b.annotations.push(member_idx)
+    b.annotations.push(dec.to_u32())
+    push_slice_u32(mut b.annotations, operands)
+}
+
+// ---------------------------------------------------------------------------
+// Section 9: Types, Constants, and Global Variables
+// ---------------------------------------------------------------------------
+
+pub fn SpirvBuilder.type_void(mut b: SpirvBuilder) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(2u16, OP_TYPE_VOID))
+    b.types_globals.push(id)
+    id
+}
+
+pub fn SpirvBuilder.type_bool(mut b: SpirvBuilder) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(2u16, OP_TYPE_BOOL))
+    b.types_globals.push(id)
+    id
+}
+
+pub fn SpirvBuilder.type_int(mut b: SpirvBuilder, width: u32, signedness: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_TYPE_INT))
+    b.types_globals.push(id)
+    b.types_globals.push(width)
+    b.types_globals.push(signedness)
+    id
+}
+
+pub fn SpirvBuilder.type_float(mut b: SpirvBuilder, width: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(3u16, OP_TYPE_FLOAT))
+    b.types_globals.push(id)
+    b.types_globals.push(width)
+    id
+}
+
+pub fn SpirvBuilder.type_vector(mut b: SpirvBuilder, component_type: u32, count: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_TYPE_VECTOR))
+    b.types_globals.push(id)
+    b.types_globals.push(component_type)
+    b.types_globals.push(count)
+    id
+}
+
+pub fn SpirvBuilder.type_matrix(mut b: SpirvBuilder, column_type: u32, column_count: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_TYPE_MATRIX))
+    b.types_globals.push(id)
+    b.types_globals.push(column_type)
+    b.types_globals.push(column_count)
+    id
+}
+
+pub fn SpirvBuilder.type_image(
+    mut b: SpirvBuilder,
+    sampled_type: u32,
+    dim: Dim,
+    depth: u32,
+    arrayed: u32,
+    ms: u32,
+    sampled: u32,
+    fmt: ImageFormat,
+) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(9u16, OP_TYPE_IMAGE))
+    b.types_globals.push(id)
+    b.types_globals.push(sampled_type)
+    b.types_globals.push(dim.to_u32())
+    b.types_globals.push(depth)
+    b.types_globals.push(arrayed)
+    b.types_globals.push(ms)
+    b.types_globals.push(sampled)
+    b.types_globals.push(fmt.to_u32())
+    id
+}
+
+pub fn SpirvBuilder.type_sampler(mut b: SpirvBuilder) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(2u16, OP_TYPE_SAMPLER))
+    b.types_globals.push(id)
+    id
+}
+
+pub fn SpirvBuilder.type_sampled_image(mut b: SpirvBuilder, image_type: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(3u16, OP_TYPE_SAMPLED_IMAGE))
+    b.types_globals.push(id)
+    b.types_globals.push(image_type)
+    id
+}
+
+pub fn SpirvBuilder.type_array(mut b: SpirvBuilder, elem_type: u32, length_const_id: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_TYPE_ARRAY))
+    b.types_globals.push(id)
+    b.types_globals.push(elem_type)
+    b.types_globals.push(length_const_id)
+    id
+}
+
+pub fn SpirvBuilder.type_runtime_array(mut b: SpirvBuilder, elem_type: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(3u16, OP_TYPE_RUNTIME_ARRAY))
+    b.types_globals.push(id)
+    b.types_globals.push(elem_type)
+    id
+}
+
+pub fn SpirvBuilder.type_struct(mut b: SpirvBuilder, member_types: [u32]) -> u32 fails { SpirvError } {
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(2u64 + member_types.len())?
+    b.types_globals.push(pack_inst_word(wc, OP_TYPE_STRUCT))
+    b.types_globals.push(id)
+    push_slice_u32(mut b.types_globals, member_types)
+    id
+}
+
+pub fn SpirvBuilder.type_pointer(mut b: SpirvBuilder, storage: StorageClass, pointee_type: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_TYPE_POINTER))
+    b.types_globals.push(id)
+    b.types_globals.push(storage.to_u32())
+    b.types_globals.push(pointee_type)
+    id
+}
+
+pub fn SpirvBuilder.type_function(
+    mut b: SpirvBuilder,
+    return_type: u32,
+    param_types: [u32],
+) -> u32 fails { SpirvError } {
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(3u64 + param_types.len())?
+    b.types_globals.push(pack_inst_word(wc, OP_TYPE_FUNCTION))
+    b.types_globals.push(id)
+    b.types_globals.push(return_type)
+    push_slice_u32(mut b.types_globals, param_types)
+    id
+}
+
+pub fn SpirvBuilder.constant_true(mut b: SpirvBuilder, bool_type: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(3u16, OP_CONSTANT_TRUE))
+    b.types_globals.push(bool_type)
+    b.types_globals.push(id)
+    id
+}
+
+pub fn SpirvBuilder.constant_false(mut b: SpirvBuilder, bool_type: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(3u16, OP_CONSTANT_FALSE))
+    b.types_globals.push(bool_type)
+    b.types_globals.push(id)
+    id
+}
+
+pub fn SpirvBuilder.constant_u32(mut b: SpirvBuilder, type_id: u32, val: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_CONSTANT))
+    b.types_globals.push(type_id)
+    b.types_globals.push(id)
+    b.types_globals.push(val)
+    id
+}
+
+pub fn SpirvBuilder.constant_i32(mut b: SpirvBuilder, type_id: u32, val: i32) -> u32 {
+    b.constant_u32(type_id, val.to_u32())
+}
+
+pub fn SpirvBuilder.constant_u64(mut b: SpirvBuilder, type_id: u32, val: u64) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(5u16, OP_CONSTANT))
+    b.types_globals.push(type_id)
+    b.types_globals.push(id)
+    b.types_globals.push((val & 0xFFFF_FFFFu64).to_u32())
+    b.types_globals.push((val >> 32u64).to_u32())
+    id
+}
+
+pub fn SpirvBuilder.constant_f32(mut b: SpirvBuilder, type_id: u32, val: f32) -> u32 {
+    b.constant_u32(type_id, val.to_bits())
+}
+
+pub fn SpirvBuilder.constant_f64(mut b: SpirvBuilder, type_id: u32, val: f64) -> u32 {
+    b.constant_u64(type_id, val.to_bits())
+}
+
+pub fn SpirvBuilder.constant_composite(
+    mut b: SpirvBuilder,
+    type_id: u32,
+    constituents: [u32],
+) -> u32 fails { SpirvError } {
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(3u64 + constituents.len())?
+    b.types_globals.push(pack_inst_word(wc, OP_CONSTANT_COMPOSITE))
+    b.types_globals.push(type_id)
+    b.types_globals.push(id)
+    push_slice_u32(mut b.types_globals, constituents)
+    id
+}
+
+pub fn SpirvBuilder.constant_null(mut b: SpirvBuilder, type_id: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(3u16, OP_CONSTANT_NULL))
+    b.types_globals.push(type_id)
+    b.types_globals.push(id)
+    id
+}
+
+pub fn SpirvBuilder.spec_constant_u32(mut b: SpirvBuilder, type_id: u32, val: u32) -> u32 {
+    let id: u32 = b.alloc_id()
+    b.types_globals.push(pack_inst_word(4u16, OP_SPEC_CONSTANT))
+    b.types_globals.push(type_id)
+    b.types_globals.push(id)
+    b.types_globals.push(val)
+    id
+}
+
+pub fn SpirvBuilder.global_variable(
+    mut b: SpirvBuilder,
+    ptr_type: u32,
+    storage: StorageClass,
+    initializer: Option<u32>,
+) -> u32 {
+    let id: u32 = b.alloc_id()
+    let wc: u16 = if initializer is .Some(_) { 5u16 } else { 4u16 }
+    b.types_globals.push(pack_inst_word(wc, OP_VARIABLE))
+    b.types_globals.push(ptr_type)
+    b.types_globals.push(id)
+    b.types_globals.push(storage.to_u32())
+    if initializer is .Some(init_id) {
+        b.types_globals.push(init_id)
+    }
+    id
+}
+
+// ---------------------------------------------------------------------------
+// Sections 10–11: Functions, Parameters, Basic Blocks & CFG Instructions
+// ---------------------------------------------------------------------------
+
+pub fn SpirvBuilder.begin_function(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    func_control: u32,
+    func_type: u32,
+) -> u32 fails { SpirvError } {
+    if b.in_function {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    b.functions.push(pack_inst_word(5u16, OP_FUNCTION))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(func_control)
+    b.functions.push(func_type)
+    b.in_function = true
+    b.in_block = false
+    id
+}
+
+pub fn SpirvBuilder.function_parameter(mut b: SpirvBuilder, param_type: u32) -> u32 fails { SpirvError } {
+    if !b.in_function || b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    b.functions.push(pack_inst_word(3u16, OP_FUNCTION_PARAMETER))
+    b.functions.push(param_type)
+    b.functions.push(id)
+    id
+}
+
+pub fn SpirvBuilder.begin_block_with_id(mut b: SpirvBuilder, label_id: u32) -> u32 fails { SpirvError } {
+    if !b.in_function || b.in_block || label_id == 0u32 {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(2u16, OP_LABEL))
+    b.functions.push(label_id)
+    b.in_block = true
+    label_id
+}
+
+pub fn SpirvBuilder.begin_block(mut b: SpirvBuilder) -> u32 fails { SpirvError } {
+    let id: u32 = b.alloc_id()
+    b.begin_block_with_id(id)?
+}
+
+pub fn SpirvBuilder.local_variable(
+    mut b: SpirvBuilder,
+    ptr_type: u32,
+    initializer: Option<u32>,
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = if initializer is .Some(_) { 5u16 } else { 4u16 }
+    b.functions.push(pack_inst_word(wc, OP_VARIABLE))
+    b.functions.push(ptr_type)
+    b.functions.push(id)
+    b.functions.push(StorageClass.Function.to_u32())
+    if initializer is .Some(init_id) {
+        b.functions.push(init_id)
+    }
+    id
+}
+
+pub fn SpirvBuilder.load(mut b: SpirvBuilder, result_type: u32, ptr_id: u32) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    b.functions.push(pack_inst_word(4u16, OP_LOAD))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(ptr_id)
+    id
+}
+
+pub fn SpirvBuilder.store(mut b: SpirvBuilder, ptr_id: u32, obj_id: u32) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(3u16, OP_STORE))
+    b.functions.push(ptr_id)
+    b.functions.push(obj_id)
+}
+
+pub fn SpirvBuilder.access_chain(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    base_id: u32,
+    indices: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(4u64 + indices.len())?
+    b.functions.push(pack_inst_word(wc, OP_ACCESS_CHAIN))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(base_id)
+    push_slice_u32(mut b.functions, indices)
+    id
+}
+
+pub fn SpirvBuilder.composite_extract(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    composite_id: u32,
+    indices: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(4u64 + indices.len())?
+    b.functions.push(pack_inst_word(wc, OP_COMPOSITE_EXTRACT))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(composite_id)
+    push_slice_u32(mut b.functions, indices)
+    id
+}
+
+pub fn SpirvBuilder.composite_construct(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    constituents: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(3u64 + constituents.len())?
+    b.functions.push(pack_inst_word(wc, OP_COMPOSITE_CONSTRUCT))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    push_slice_u32(mut b.functions, constituents)
+    id
+}
+
+pub fn SpirvBuilder.vector_shuffle(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    v1: u32,
+    v2: u32,
+    components: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(5u64 + components.len())?
+    b.functions.push(pack_inst_word(wc, OP_VECTOR_SHUFFLE))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(v1)
+    b.functions.push(v2)
+    push_slice_u32(mut b.functions, components)
+    id
+}
+
+pub fn SpirvBuilder.unary_op(
+    mut b: SpirvBuilder,
+    opcode: u16,
+    result_type: u32,
+    operand: u32,
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    b.functions.push(pack_inst_word(4u16, opcode))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(operand)
+    id
+}
+
+pub fn SpirvBuilder.binary_op(
+    mut b: SpirvBuilder,
+    opcode: u16,
+    result_type: u32,
+    lhs: u32,
+    rhs: u32,
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    b.functions.push(pack_inst_word(5u16, opcode))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(lhs)
+    b.functions.push(rhs)
+    id
+}
+
+pub fn SpirvBuilder.fadd(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_F_ADD, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.fsub(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_F_SUB, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.fmul(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_F_MUL, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.fdiv(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_F_DIV, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.fnegate(mut b: SpirvBuilder, ty: u32, operand: u32) -> u32 fails { SpirvError } {
+    b.unary_op(OP_F_NEGATE, ty, operand)?
+}
+
+pub fn SpirvBuilder.dot(mut b: SpirvBuilder, ty: u32, v1: u32, v2: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_DOT, ty, v1, v2)?
+}
+
+pub fn SpirvBuilder.vector_times_scalar(mut b: SpirvBuilder, ty: u32, vec_id: u32, scalar_id: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_VECTOR_TIMES_SCALAR, ty, vec_id, scalar_id)?
+}
+
+pub fn SpirvBuilder.matrix_times_vector(mut b: SpirvBuilder, ty: u32, mat_id: u32, vec_id: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_MATRIX_TIMES_VECTOR, ty, mat_id, vec_id)?
+}
+
+pub fn SpirvBuilder.matrix_times_matrix(mut b: SpirvBuilder, ty: u32, m1: u32, m2: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_MATRIX_TIMES_MATRIX, ty, m1, m2)?
+}
+
+pub fn SpirvBuilder.iadd(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_I_ADD, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.isub(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_I_SUB, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.imul(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_I_MUL, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.sdiv(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_S_DIV, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.udiv(mut b: SpirvBuilder, ty: u32, lhs: u32, rhs: u32) -> u32 fails { SpirvError } {
+    b.binary_op(OP_U_DIV, ty, lhs, rhs)?
+}
+
+pub fn SpirvBuilder.image_sample_implicit_lod(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    sampled_image: u32,
+    coord: u32,
+) -> u32 fails { SpirvError } {
+    b.binary_op(OP_IMAGE_SAMPLE_IMPLICIT_LOD, result_type, sampled_image, coord)?
+}
+
+pub fn SpirvBuilder.memory_barrier(
+    mut b: SpirvBuilder,
+    mem_scope_id: u32,
+    semantics_id: u32,
+) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(3u16, OP_MEMORY_BARRIER))
+    b.functions.push(mem_scope_id)
+    b.functions.push(semantics_id)
+}
+
+pub fn SpirvBuilder.select(
+    mut b: SpirvBuilder,
+    ty: u32,
+    cond: u32,
+    obj1: u32,
+    obj2: u32,
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    b.functions.push(pack_inst_word(6u16, OP_SELECT))
+    b.functions.push(ty)
+    b.functions.push(id)
+    b.functions.push(cond)
+    b.functions.push(obj1)
+    b.functions.push(obj2)
+    id
+}
+
+pub fn SpirvBuilder.phi(
+    mut b: SpirvBuilder,
+    ty: u32,
+    var_parent_pairs: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block || (var_parent_pairs.len() & 1u64) != 0u64 {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(3u64 + var_parent_pairs.len())?
+    b.functions.push(pack_inst_word(wc, OP_PHI))
+    b.functions.push(ty)
+    b.functions.push(id)
+    push_slice_u32(mut b.functions, var_parent_pairs)
+    id
+}
+
+pub fn SpirvBuilder.ext_inst(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    ext_set_id: u32,
+    instruction_num: u32,
+    operands: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(5u64 + operands.len())?
+    b.functions.push(pack_inst_word(wc, OP_EXT_INST))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(ext_set_id)
+    b.functions.push(instruction_num)
+    push_slice_u32(mut b.functions, operands)
+    id
+}
+
+pub fn SpirvBuilder.function_call(
+    mut b: SpirvBuilder,
+    result_type: u32,
+    func_id: u32,
+    args: [u32],
+) -> u32 fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    let id: u32 = b.alloc_id()
+    let wc: u16 = checked_wc(4u64 + args.len())?
+    b.functions.push(pack_inst_word(wc, OP_FUNCTION_CALL))
+    b.functions.push(result_type)
+    b.functions.push(id)
+    b.functions.push(func_id)
+    push_slice_u32(mut b.functions, args)
+    id
+}
+
+pub fn SpirvBuilder.control_barrier(
+    mut b: SpirvBuilder,
+    exec_scope_id: u32,
+    mem_scope_id: u32,
+    semantics_id: u32,
+) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(4u16, OP_CONTROL_BARRIER))
+    b.functions.push(exec_scope_id)
+    b.functions.push(mem_scope_id)
+    b.functions.push(semantics_id)
+}
+
+pub fn SpirvBuilder.selection_merge(
+    mut b: SpirvBuilder,
+    merge_block: u32,
+    control: u32,
+) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(3u16, OP_SELECTION_MERGE))
+    b.functions.push(merge_block)
+    b.functions.push(control)
+}
+
+pub fn SpirvBuilder.loop_merge(
+    mut b: SpirvBuilder,
+    merge_block: u32,
+    continue_target: u32,
+    control: u32,
+) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(4u16, OP_LOOP_MERGE))
+    b.functions.push(merge_block)
+    b.functions.push(continue_target)
+    b.functions.push(control)
+}
+
+pub fn SpirvBuilder.branch(mut b: SpirvBuilder, target_label: u32) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(2u16, OP_BRANCH))
+    b.functions.push(target_label)
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.branch_conditional(
+    mut b: SpirvBuilder,
+    cond: u32,
+    true_label: u32,
+    false_label: u32,
+) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(4u16, OP_BRANCH_CONDITIONAL))
+    b.functions.push(cond)
+    b.functions.push(true_label)
+    b.functions.push(false_label)
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.switch_inst(
+    mut b: SpirvBuilder,
+    selector: u32,
+    default_label: u32,
+    literal_label_pairs: [u32],
+) fails { SpirvError } {
+    if !b.in_block || (literal_label_pairs.len() & 1u64) != 0u64 {
+        fail .InvalidBuilderState
+    }
+    let wc: u16 = checked_wc(3u64 + literal_label_pairs.len())?
+    b.functions.push(pack_inst_word(wc, OP_SWITCH))
+    b.functions.push(selector)
+    b.functions.push(default_label)
+    push_slice_u32(mut b.functions, literal_label_pairs)
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.ret(mut b: SpirvBuilder) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(1u16, OP_RETURN))
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.ret_value(mut b: SpirvBuilder, val_id: u32) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(2u16, OP_RETURN_VALUE))
+    b.functions.push(val_id)
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.kill(mut b: SpirvBuilder) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(1u16, OP_KILL))
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.unreachable(mut b: SpirvBuilder) fails { SpirvError } {
+    if !b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(1u16, OP_UNREACHABLE))
+    b.in_block = false
+}
+
+pub fn SpirvBuilder.end_function(mut b: SpirvBuilder) fails { SpirvError } {
+    if !b.in_function || b.in_block {
+        fail .InvalidBuilderState
+    }
+    b.functions.push(pack_inst_word(1u16, OP_FUNCTION_END))
+    b.in_function = false
+}
+
+// ---------------------------------------------------------------------------
+// Finalization (Canonical §2.4 Word & Byte Emission — LE and BE)
+// ---------------------------------------------------------------------------
+
+/// Assemble the module into a canonical SPIR-V `Vec<u32>` word stream.
+pub fn SpirvBuilder.finish_words(b: SpirvBuilder) -> Vec<u32> fails { SpirvError } {
+    if b.in_function || b.in_block {
+        fail .InvalidBuilderState
+    }
+    let total_words: u64 = SPIRV_HEADER_WORDS
+        + b.capabilities.len()
+        + b.extensions.len()
+        + b.ext_inst_imports.len()
+        + b.memory_model.len()
+        + b.entry_points.len()
+        + b.execution_modes.len()
+        + b.debug_sources.len()
+        + b.debug_names.len()
+        + b.debug_processed.len()
+        + b.annotations.len()
+        + b.types_globals.len()
+        + b.functions.len()
+
+    let hdr: SpirvHeader = SpirvHeader.new(
+        b.version_major,
+        b.version_minor,
+        b.generator_magic,
+        b.next_id,
+    )?
+    let out: Vec<u32> = Vec.with_capacity<u32>(total_words)
+    hdr.encode_words(mut out)
+    push_slice_u32(mut out, b.capabilities.view_of())
+    push_slice_u32(mut out, b.extensions.view_of())
+    push_slice_u32(mut out, b.ext_inst_imports.view_of())
+    push_slice_u32(mut out, b.memory_model.view_of())
+    push_slice_u32(mut out, b.entry_points.view_of())
+    push_slice_u32(mut out, b.execution_modes.view_of())
+    push_slice_u32(mut out, b.debug_sources.view_of())
+    push_slice_u32(mut out, b.debug_names.view_of())
+    push_slice_u32(mut out, b.debug_processed.view_of())
+    push_slice_u32(mut out, b.annotations.view_of())
+    push_slice_u32(mut out, b.types_globals.view_of())
+    push_slice_u32(mut out, b.functions.view_of())
+    out
+}
+
+/// Assemble the module into canonical Little-Endian SPIR-V bytes (`Vec<u8>`).
+pub fn SpirvBuilder.finish_bytes(b: SpirvBuilder) -> Vec<u8> fails { SpirvError } {
+    let words: Vec<u32> = b.finish_words()?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(words.len() * 4u64)
+    let i: u64 = 0u64
+    let n: u64 = words.len()
+    while i < n {
+        out.push_u32_le(words[i])
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Assemble the module into canonical Big-Endian SPIR-V bytes (`Vec<u8>`).
+pub fn SpirvBuilder.finish_bytes_be(b: SpirvBuilder) -> Vec<u8> fails { SpirvError } {
+    let words: Vec<u32> = b.finish_words()?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(words.len() * 4u64)
+    let i: u64 = 0u64
+    let n: u64 = words.len()
+    while i < n {
+        out.push_u32_be(words[i])
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

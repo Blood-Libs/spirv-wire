@@ -1,0 +1,403 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs across `SpirvModuleView`,
+/// `InstIter`, `OperandCursor`, `SpirvWordsView`, and `validate_structure_zero_alloc`,
+/// plus `std.Tape` property round-trip tests and zero-trap fuzzing on arbitrary bytes.
+namespace spirv_wire
+
+// ---------------------------------------------------------------------------
+// 1. @budget(max_heap_allocs: 0) Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_full_walk(buf: [u8]) -> u64 fails { SpirvError } {
+    let view: SpirvModuleView = SpirvModuleView.parse(buf)?
+    let hdr: SpirvHeader = view.header
+    let acc: u64 = hdr.version_word.to_u64()
+        + hdr.generator_magic.to_u64()
+        + hdr.bound.to_u64()
+        + hdr.schema.to_u64()
+
+    let it: InstIter = view.instructions()
+    loop {
+        let .Some(inst) = it.next()? else { break }
+        acc = acc + inst.opcode.to_u64() + inst.word_count.to_u64()
+        let info: OpcodeInfo = inst.info()
+        if info.known {
+            acc = acc + 1u64
+        }
+        if inst.result_type() is .Some(rt) {
+            acc = acc + rt.to_u64()
+        }
+        if inst.result_id() is .Some(rid) {
+            acc = acc + rid.to_u64()
+        }
+
+        // Exercise zero-alloc typed operand decoding for key instructions!
+        let op: u16 = inst.opcode
+        let cur: OperandCursor = inst.operands()
+        if op == OP_CAPABILITY {
+            let cap: Capability = cur.next_capability()?
+            acc = acc + cap.to_u32().to_u64()
+        } else if op == OP_EXTENSION || op == OP_EXT_INST_IMPORT {
+            let s: SpirvStringView = cur.next_string()?
+            acc = acc + s.len() + s.word_count()
+            let i: u64 = 0u64
+            while i < s.len() {
+                acc = acc + s.byte_at(i).to_u64()
+                i += 1u64
+            }
+        } else if op == OP_MEMORY_MODEL {
+            let am: AddressingModel = cur.next_addressing_model()?
+            let mm: MemoryModel = cur.next_memory_model()?
+            acc = acc + am.to_u32().to_u64() + mm.to_u32().to_u64()
+        } else if op == OP_ENTRY_POINT {
+            let em: ExecutionModel = cur.next_execution_model()?
+            let fn_id: u32 = cur.next_id()?
+            let nm: SpirvStringView = cur.next_string()?
+            acc = acc + em.to_u32().to_u64() + fn_id.to_u64() + nm.len()
+            while !cur.is_empty() {
+                acc = acc + cur.next_id()?.to_u64()
+            }
+        } else if op == OP_EXECUTION_MODE {
+            let fn_id: u32 = cur.next_id()?
+            let mode: ExecutionMode = cur.next_execution_mode()?
+            acc = acc + fn_id.to_u64() + mode.to_u32().to_u64()
+            while !cur.is_empty() {
+                acc = acc + cur.next_u32()?.to_u64()
+            }
+        } else if op == OP_NAME {
+            let tid: u32 = cur.next_id()?
+            let nm: SpirvStringView = cur.next_string()?
+            acc = acc + tid.to_u64() + nm.len()
+        } else if op == OP_MEMBER_NAME {
+            let tid: u32 = cur.next_id()?
+            let midx: u32 = cur.next_u32()?
+            let nm: SpirvStringView = cur.next_string()?
+            acc = acc + tid.to_u64() + midx.to_u64() + nm.len()
+        } else if op == OP_DECORATE {
+            let tid: u32 = cur.next_id()?
+            let dec: Decoration = cur.next_decoration()?
+            acc = acc + tid.to_u64() + dec.to_u32().to_u64()
+            if dec == .BuiltIn && !cur.is_empty() {
+                let bi: BuiltIn = cur.next_built_in()?
+                acc = acc + bi.to_u32().to_u64()
+            }
+            while !cur.is_empty() {
+                acc = acc + cur.next_word()?.to_u64()
+            }
+        } else if op == OP_TYPE_POINTER || op == OP_VARIABLE {
+            let sc: StorageClass = cur.next_storage_class()?
+            acc = acc + sc.to_u32().to_u64()
+            while !cur.is_empty() {
+                acc = acc + cur.next_word()?.to_u64()
+            }
+        } else if op == OP_TYPE_IMAGE {
+            let sty: u32 = cur.next_id()?
+            let dim: Dim = cur.next_dim()?
+            let _ = cur.next_u32()?
+            let _ = cur.next_u32()?
+            let _ = cur.next_u32()?
+            let _ = cur.next_u32()?
+            let fmt: ImageFormat = cur.next_image_format()?
+            acc = acc + sty.to_u64() + dim.to_u32().to_u64() + fmt.to_u32().to_u64()
+        } else {
+            while !cur.is_empty() {
+                acc = acc + cur.next_word()?.to_u64()
+            }
+        }
+    }
+
+    // Also run the zero-alloc structural & CFG validator inside the same @budget(0) frame!
+    let rep: ValidationReport = validate_structure_zero_alloc(view, ValidationOptions.strict())?
+    acc + rep.instruction_count + rep.block_count.to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_words_walk(words: [u32]) -> u64 fails { SpirvError } {
+    let view: SpirvWordsView = SpirvWordsView.parse(words)?
+    let acc: u64 = view.header.bound.to_u64() + view.total_words()
+    let it: WordInstIter = view.instructions()
+    loop {
+        let .Some(inst) = it.next()? else { break }
+        acc = acc + inst.opcode.to_u64() + inst.word_count.to_u64()
+        let j: u64 = 0u64
+        let n: u64 = inst.operand_word_count()
+        while j < n {
+            acc = acc + inst.operand_word(j)?.to_u64()
+            j += 1u64
+        }
+    }
+    acc
+}
+
+test "budget_zero_alloc_full_shader_walk_le_and_be" {
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    b.extension("SPV_KHR_shader_clock")?
+    let glsl: u32 = b.ext_inst_import("GLSL.std.450")?
+    b.memory_model(.Logical, .GLSL450)
+    b.source(.GLSL, 450u32)
+
+    let void_t: u32 = b.type_void()
+    let f32_t: u32 = b.type_float(32u32)
+    let v2f_t: u32 = b.type_vector(f32_t, 2u32)
+    let v4f_t: u32 = b.type_vector(f32_t, 4u32)
+    let img_t: u32 = b.type_image(f32_t, .Dim2D, 0u32, 0u32, 0u32, 1u32, .Rgba32f)
+    let simg_t: u32 = b.type_sampled_image(img_t)
+    let ptr_in: u32 = b.type_pointer(.Input, v2f_t)
+    let ptr_out: u32 = b.type_pointer(.Output, v4f_t)
+    let ptr_img: u32 = b.type_pointer(.UniformConstant, simg_t)
+    let fn_t: u32 = b.type_function(void_t, [])?
+
+    let c_scale: u32 = b.constant_f32(f32_t, 2.5f32)
+    let in_uv: u32 = b.global_variable(ptr_in, .Input, .None)
+    let out_pos: u32 = b.global_variable(ptr_out, .Output, .None)
+    let tex: u32 = b.global_variable(ptr_img, .UniformConstant, .None)
+
+    b.decorate(in_uv, .Location, [0u32])?
+    b.decorate(out_pos, .BuiltIn, [BuiltIn.Position.to_u32()])?
+    b.decorate(tex, .DescriptorSet, [0u32])?
+    b.decorate(tex, .Binding, [0u32])?
+    b.name(in_uv, "uv_coord")?
+    b.name(tex, "albedo_sampler")?
+
+    let f: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let _ = b.begin_block()?
+    let uv: u32 = b.load(v2f_t, in_uv)?
+    let s: u32 = b.load(simg_t, tex)?
+    let col: u32 = b.image_sample_implicit_lod(v4f_t, s, uv)?
+    let scaled: u32 = b.vector_times_scalar(v4f_t, col, c_scale)?
+    let clamped: u32 = b.ext_inst(v4f_t, glsl, GLSL_STD_450_FABS, [scaled])?
+    b.store(out_pos, clamped)?
+    b.ret()?
+    b.end_function()?
+
+    b.entry_point(.Fragment, f, "pbr_main", [in_uv, out_pos])?
+    b.execution_mode(f, .OriginUpperLeft, [])?
+
+    let le_bytes: Vec<u8> = b.finish_bytes()?
+    let be_bytes: Vec<u8> = b.finish_bytes_be()?
+    let words: Vec<u32> = b.finish_words()?
+
+    let s_le: u64 = zero_alloc_full_walk(le_bytes.view_of())?
+    let s_be: u64 = zero_alloc_full_walk(be_bytes.view_of())?
+    let s_w: u64 = zero_alloc_words_walk(words.view_of())?
+    assert s_le == s_be
+    assert s_le > 0u64
+    assert s_w > 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. std.Tape Property Tests & Zero-Trap Fuzzing
+// ---------------------------------------------------------------------------
+
+priv fn draw_bytes(mut t: std.Tape, max_len: u64) -> Vec<u8> {
+    let n: u64 = t.pick(max_len + 1u64)
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+priv fn draw_ascii_ident(mut t: std.Tape, max_len: u64) -> str {
+    let n: u64 = t.pick(max_len + 1u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let k: u64 = t.pick(27u64)
+        let ch: u8 = if k == 26u64 { '_' } else { (97u64 + k).to_u8() }
+        out.push_byte(ch)
+        i += 1u64
+    }
+    out.to_str() catch {
+        std.Malformed { .. } => "id",
+    }
+}
+
+test "property_builder_roundtrip_le_be_validate_disasm" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..16u64 {
+        let minor: u8 = t.pick(7u64).to_u8()
+        let b: SpirvBuilder = SpirvBuilder.with_version(1u8, minor, GENERATOR_RSPIRV)?
+        b.capability(.Shader)
+        let glsl: u32 = b.ext_inst_import("GLSL.std.450")?
+        b.memory_model(.Logical, .GLSL450)
+
+        let void_t: u32 = b.type_void()
+        let f32_t: u32 = b.type_float(32u32)
+        let fn_t: u32 = b.type_function(void_t, [])?
+
+        let c_cnt: u64 = 2u64 + t.pick(6u64)
+        let consts: Vec<u32> = Vec.with_capacity<u32>(c_cnt)
+        let ci: u64 = 0u64
+        while ci < c_cnt {
+            let fv: f32 = (t.pick(1000u64).to_i32() - 500i32).to_f32() * 0.25f32
+            consts.push(b.constant_f32(f32_t, fv))
+            ci += 1u64
+        }
+
+        let main_fn: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+        let _ = b.begin_block()?
+        let cur_val: u32 = consts[0u64]
+        let steps: u64 = 1u64 + t.pick(12u64)
+        let si: u64 = 0u64
+        while si < steps {
+            let rhs: u32 = consts[t.pick(consts.len())]
+            let kind: u64 = t.pick(5u64)
+            if kind == 0u64 {
+                cur_val = b.fadd(f32_t, cur_val, rhs)?
+            } else if kind == 1u64 {
+                cur_val = b.fsub(f32_t, cur_val, rhs)?
+            } else if kind == 2u64 {
+                cur_val = b.fmul(f32_t, cur_val, rhs)?
+            } else if kind == 3u64 {
+                cur_val = b.fdiv(f32_t, cur_val, rhs)?
+            } else {
+                cur_val = b.ext_inst(f32_t, glsl, GLSL_STD_450_FABS, [cur_val])?
+            }
+            si += 1u64
+        }
+        b.ret()?
+        b.end_function()?
+
+        let ep_name: str = draw_ascii_ident(mut t, 15u64)
+        let stage_idx: u64 = t.pick(3u64)
+        let stage: ExecutionModel = if stage_idx == 0u64 {
+            .Vertex
+        } else if stage_idx == 1u64 {
+            .Fragment
+        } else {
+            .GLCompute
+        }
+        b.entry_point(stage, main_fn, ep_name, [])?
+        b.name(main_fn, ep_name)?
+        if stage == .Fragment {
+            b.execution_mode(main_fn, .OriginUpperLeft, [])?
+        } else if stage == .GLCompute {
+            b.execution_mode(main_fn, .LocalSize, [8u32, 8u32, 1u32])?
+        }
+
+        let le: Vec<u8> = b.finish_bytes()?
+        let be: Vec<u8> = b.finish_bytes_be()?
+
+        let rep_le: ValidationReport = validate_module(le.view_of())?
+        let rep_be: ValidationReport = validate_module(be.view_of())?
+        assert rep_le == rep_be
+        assert rep_le.function_def_count == 1u32
+
+        let dis_le: str = disassemble_module(le.view_of())?
+        let dis_be: str = disassemble_module(be.view_of())?
+        assert dis_le == dis_be
+        assert dis_le.contains("OpMemoryModel Logical GLSL450")
+    }
+}
+
+priv fn fuzz_try_all(buf: [u8]) -> u64 {
+    let view: SpirvModuleView = SpirvModuleView.parse(buf) catch {
+        SpirvError.Truncated { .. }
+        | SpirvError.UnalignedLength { .. }
+        | SpirvError.InvalidMagic { .. }
+        | SpirvError.UnsupportedVersion { .. }
+        | SpirvError.NonZeroSchema { .. }
+        | SpirvError.ZeroWordCount { .. }
+        | SpirvError.InstructionTruncated { .. }
+        | SpirvError.OperandOutOfBounds { .. }
+        | SpirvError.UnterminatedString { .. }
+        | SpirvError.InvalidStringPadding { .. }
+        | SpirvError.InvalidUtf8 { .. }
+        | SpirvError.UnknownEnumValue { .. }
+        | SpirvError.UnknownOpcode { .. }
+        | SpirvError.InvalidResultId { .. }
+        | SpirvError.InvalidResultType { .. }
+        | SpirvError.DuplicateResultId { .. }
+        | SpirvError.SectionOrderViolation { .. }
+        | SpirvError.MissingMemoryModel
+        | SpirvError.DuplicateMemoryModel { .. }
+        | SpirvError.NestedFunction { .. }
+        | SpirvError.UnclosedFunction
+        | SpirvError.MismatchedFunctionEnd { .. }
+        | SpirvError.DetachedFunctionParameter { .. }
+        | SpirvError.ParameterAfterBlock { .. }
+        | SpirvError.DetachedBlock { .. }
+        | SpirvError.NestedBlock { .. }
+        | SpirvError.UnclosedBlock { .. }
+        | SpirvError.MismatchedTerminator { .. }
+        | SpirvError.DetachedInstruction { .. }
+        | SpirvError.InvalidBuilderState
+        | SpirvError.WordCountOverflow { .. }
+        | SpirvError.IntegerOverflow => return 0u64,
+    }
+    let acc: u64 = view.header.bound.to_u64()
+    let _ = try validate_structure_zero_alloc(view, ValidationOptions.strict())
+    let _ = try validate_view(view)
+    let _ = try disassemble_view(view)
+    acc
+}
+
+test "fuzz_spirv_arbitrary_and_mutated_bytes_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let b: SpirvBuilder = SpirvBuilder.new()
+    b.capability(.Shader)
+    let _ = b.ext_inst_import("GLSL.std.450")?
+    b.memory_model(.Logical, .GLSL450)
+    let void_t: u32 = b.type_void()
+    let fn_t: u32 = b.type_function(void_t, [])?
+    let f: u32 = b.begin_function(void_t, FUNC_CTRL_NONE, fn_t)?
+    let _ = b.begin_block()?
+    b.ret()?
+    b.end_function()?
+    b.entry_point(.Vertex, f, "main", [])?
+    let base_le: Vec<u8> = b.finish_bytes()?
+    let base_be: Vec<u8> = b.finish_bytes_be()?
+
+    for _ in 0u64..40u64 {
+        let raw: Vec<u8> = draw_bytes(mut t, 160u64)
+        let _ = fuzz_try_all(raw.view_of())
+
+        // Mutate LE or BE valid module and truncate at arbitrary byte offsets.
+        let mutated: Vec<u8> = if t.pick(2u64) == 0u64 { base_le.clone() } else { base_be.clone() }
+        let flips: u64 = 1u64 + t.pick(6u64)
+        let fi: u64 = 0u64
+        while fi < flips {
+            let pos: u64 = t.pick(mutated.len())
+            mutated[pos] = t.pick(256u64).to_u8()
+            fi += 1u64
+        }
+        let trunc_len: u64 = t.pick(mutated.len() + 1u64)
+        let _ = fuzz_try_all(mutated.view_of()[0u64..trunc_len])
+    }
+}
+
+test "fuzz_spirv_words_view_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let ran: u64 = 0u64
+    for _ in 0u64..40u64 {
+        let n: u64 = t.pick(48u64)
+        let words: Vec<u32> = Vec.with_capacity<u32>(n)
+        let i: u64 = 0u64
+        while i < n {
+            let b0: u32 = t.pick(256u64).to_u32()
+            let b1: u32 = t.pick(256u64).to_u32()
+            let b2: u32 = t.pick(256u64).to_u32()
+            let b3: u32 = t.pick(256u64).to_u32()
+            words.push(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+            i += 1u64
+        }
+        if n >= 5u64 && t.pick(2u64) == 0u64 {
+            words[0u64] = if t.pick(2u64) == 0u64 { SPIRV_MAGIC } else { SPIRV_MAGIC_SWAPPED }
+            words[1u64] = if words[0u64] == SPIRV_MAGIC {
+                version_word_from(1u8, t.pick(7u64).to_u8())
+            } else {
+                swap_bytes_u32(version_word_from(1u8, t.pick(7u64).to_u8()))
+            }
+            words[4u64] = 0u32
+        }
+        let _ = try zero_alloc_words_walk(words.view_of())
+        ran += 1u64
+    }
+    assert ran == 40u64
+}

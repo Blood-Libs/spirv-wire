@@ -1,0 +1,11 @@
+/// Pure Blood zero-allocation Khronos SPIR-V 1.0–1.6 binary shader IR codec,
+/// disassembler, structural validator (§2.4 logical layout & SSA uniqueness),
+/// and canonical module builder over `[u8]` and `[u32]`.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "spirv_wire"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}
