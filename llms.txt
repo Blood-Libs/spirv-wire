@@ -1,0 +1,28 @@
+# spirv-wire (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Khronos SPIR-V 1.0-1.6 binary shader IR codec: LE/BE header, 348 opcodes, section 2.4 structural validator, spirv-dis disassembler & SpirvBuilder
+
+- Version: v0.1.0
+- Package name: spirv_wire
+- Install: `blood pkg add github:Blood-Libs/spirv-wire@v0.1.0 --name spirv_wire`
+- License: Apache-2.0
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Parsers & Compilers
+- Repository: https://github.com/Blood-Libs/spirv-wire
+- Docs: https://blood-libs.github.io/spirv-wire/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.060 ms vs Rust 1.281 ms (21.44x Rust/Blood)
+- WASM32: Blood 0.068 ms vs Rust 2.193 ms
+- Native ELF: Blood 145.0 KiB vs Rust 657.2 KiB (-78%)
+- Peak RSS: Blood 1848 KiB vs Rust 2688 KiB (-31%)
+
+## Modules (7 source files, 7601 LOC, 23 pub fn)
+- `disasm.blood` (515 LOC, 2 pub fn, 0 pub types)
+- `error.blood` (132 LOC, 3 pub fn, 12 pub types)
+- `header.blood` (270 LOC, 3 pub fn, 8 pub types)
+- `inst.blood` (771 LOC, 0 pub fn, 8 pub types)
+- `opcodes.blood` (2618 LOC, 8 pub fn, 328 pub types)
+- `validate.blood` (528 LOC, 4 pub fn, 16 pub types)
+- `writer.blood` (1079 LOC, 3 pub fn, 1 pub types)
