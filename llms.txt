@@ -26,3 +26,6 @@
 - `opcodes.blood` (2618 LOC, 8 pub fn, 328 pub types)
 - `validate.blood` (528 LOC, 4 pub fn, 16 pub types)
 - `writer.blood` (1079 LOC, 3 pub fn, 1 pub types)
+
+## Funding & Maintenance
+Blood-Libs is maintained and sponsored by Nerd Ofertas (https://nerdofertas.com/sobre, https://nerdofertas.com/).
